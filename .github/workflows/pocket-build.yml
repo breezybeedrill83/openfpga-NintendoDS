@@ -1,0 +1,62 @@
+# Builds the DS core for the Analogue Pocket. patches/<name>.patch is applied first (stock: none).
+name: Pocket build
+on:
+  workflow_dispatch:
+    inputs:
+      variants:
+        description: 'JSON list of patches to build; stock is the unchanged core'
+        default: '["stock"]'
+      seeds:
+        description: 'JSON list of fitter seeds (scripts/build_ds.sh)'
+        default: '["1asR"]'
+  push:
+    paths: ['patches/**', '.github/workflows/pocket-build.yml']
+permissions:
+  contents: read
+jobs:
+  fit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: ${{ fromJSON(inputs.variants || '["stock"]') }}
+        seed: ${{ fromJSON(inputs.seeds || '["1asR"]') }}
+    env:
+      IMAGE: raetro/quartus@sha256:817a783727492269d33aa98c903e8efc216e95d785ee76bfc8f426eddee98d0b
+      VARIANT: ${{ matrix.variant }}
+      SEED: ${{ matrix.seed }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply the patch
+        run: if [ "$VARIANT" != stock ]; then git apply --stat --apply "patches/$VARIANT.patch"; fi
+      - name: Quartus in a container
+        run: |
+          docker pull -q "$IMAGE"
+          mkdir -p "$RUNNER_TEMP/q"
+          for t in map fit asm sta sh cpf; do
+            echo '#!/bin/bash' > "$RUNNER_TEMP/q/quartus_$t"
+            echo "exec docker run --rm -u $(id -u):$(id -g) -e HOME=/tmp -v '$GITHUB_WORKSPACE:$GITHUB_WORKSPACE' -w \"\$PWD\" $IMAGE quartus_$t \"\$@\"" >> "$RUNNER_TEMP/q/quartus_$t"
+          done
+          chmod +x "$RUNNER_TEMP"/q/*
+          echo "$RUNNER_TEMP/q" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/q/quartus_sh" --version
+      - name: Build
+        run: scripts/build_ds.sh build/ds "$SEED"
+      - name: Summary
+        if: always()
+        run: |
+          cd build/ds || exit 0
+          cat result.txt || true
+          grep -ahE 'Logic utilization|Total LABs|Total RAM Blocks|Total DSP' output_files/*.fit.rpt | head -8 || true
+          grep -ahE '^Error' *.log | head -40 || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ds-${{ matrix.variant }}-${{ matrix.seed }}
+          path: |
+            build/ds/package/*.zip
+            build/ds/*.txt
+            build/ds/*.log
+            build/ds/output_files/*.rpt
+            build/ds/output_files/*.summary
