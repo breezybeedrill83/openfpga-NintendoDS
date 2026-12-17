@@ -1,0 +1,338 @@
+diff --git a/rtl/pocket/core_top.sv b/rtl/pocket/core_top.sv
+index 09e8ac7..d68176d 100644
+--- a/rtl/pocket/core_top.sv
++++ b/rtl/pocket/core_top.sv
+@@ -355,11 +355,10 @@ module core_top #(
+     wire save_sel, s_valid;
+     wire [31:0] save_rd;
+     wire [23:0] s_addr;
+-    wire [15:0] save_runs, save_errors;
+     nds_save_read #(.BASE_W(SAVE_BASE_W)) save_read (.clk(clk_74a), .reset(rst_74),
+         .rq(rq), .rq_id(rq_id), .rq_ack(rq_ack), .words(save_bytes[20:2]),
+         .bridge_rd(bridge_rd), .bridge_addr(bridge_addr), .selected(save_sel), .bridge_data(save_rd),
+-        .runs(save_runs), .errors(save_errors),
++        .fl(1'b0), .ready(),
+         .clk_bus(clk_bus), .reset_bus(rst_bus), .m_valid(s_valid), .m_addr(s_addr),
+         .m_ready(c_ready[5]), .m_rvalid(r_valid[5]), .m_rdata(r_data));
+     assign c_valid[5] = s_valid, c_write[5] = 1'b0, c_quad[5] = 1'b0;
+diff --git a/rtl/pocket/core_top_ds.sv b/rtl/pocket/core_top_ds.sv
+index ea54e9a..93b55e5 100644
+--- a/rtl/pocket/core_top_ds.sv
++++ b/rtl/pocket/core_top_ds.sv
+@@ -860,7 +860,7 @@ module core_top #(
+         .BASE_W2(DIAG != 0 ? 24'h10_0000 : 24'h03_0000), .WORDS2(DIAG != 0 ? 19'h2_0000 : 19'h0_8400)) save_read (.clk(clk_74a), .reset(rst_74),
+         .rq(rq), .rq_id(rq_sid), .rq_ack(rq_ack), .words(save_bytes[20:2]),
+         .bridge_rd(bridge_rd), .bridge_addr(bridge_addr), .selected(save_sel), .bridge_data(save_rd),
+-        .runs(), .errors(),
++        .fl(1'b0), .ready(),
+         .clk_bus(clk_bus), .reset_bus(rst_bus), .m_valid(c_valid[6]), .m_addr(c_addr[167:144]),
+         .m_ready(c_ready[6]), .m_rvalid(r_valid[6]), .m_rdata(r_data6));
+     assign c_write[6] = 1'b0, c_quad[6] = 1'b0, c_wdata[223:192] = 32'b0, c_be[27:24] = 4'b0;
+diff --git a/rtl/pocket/nds_save_read.sv b/rtl/pocket/nds_save_read.sv
+index 7104296..fd12ff8 100644
+--- a/rtl/pocket/nds_save_read.sv
++++ b/rtl/pocket/nds_save_read.sv
+@@ -13,24 +13,19 @@
+ // writing the save by the time the Pocket quits, and a word the game writes
+ // meanwhile is read either before or after, as on a flashcart.
+ //
+-// Bridge read of word a (window offset / 4): bridge_data = ring[a] when a is
+-// in the ring (a < the words filled) and not yet overwritten (a >= the
+-// furthest word read - BACK). The fill stays DEPTH - BACK words ahead of the
+-// furthest read at most, so the last BACK words read can be read again: the
+-// Pocket reads the slot in 1 KiB pieces, each followed by a dummy read of the
+-// next word, and then reads that word again as the next piece's first (#265:
+-// strict in-order serving answered those re-reads with 0, one zero word per
+-// KiB in every exported save). Reads at or past the save's end return 0 and
+-// count nothing; any other read returns 0 and counts in errors. A new 0x0080
+-// restarts from word 0 (a generation bit drops pointer updates from the run
+-// before).
++// Bridge read of word a (window offset / 4): ring[a mod 256], no checks: the Pocket reads in order, in 1 KiB pieces,
++// each followed by a dummy read of the next word, and then reads that word again as the next piece's first. The fill
++// stays at most AHEAD words past the last read, so that word and the BACK before it stay in the ring, and it is far
++// faster than the Pocket reads. A read past the save's end (the last piece's dummy) returns a stale word the Pocket
++// drops. A new 0x0080 restarts from word 0: gen, a Gray count of two bits, so the clk_74a side can take the SDRAM
++// side's copy of it (done: that run's first words are in the ring) through plain synchronisers.
++// The positions cross and are compared mod 512: wp - ra is 1 to AHEAD + BACK in a healthy run. (2026-12-16: before,
++// both 19-bit pointers crossed and every read was range-checked, 98 ALMs; save_read_eq compares the two)
+ `default_nettype none
+ module nds_save_read #(
+     parameter [15:0] SLOT_ID = 16'd10,
+     parameter [7:0] WIN = 8'h60,              // bridge window, address[31:24]
+     parameter [23:0] BASE_W = 24'h04_0000,    // SDRAM word address of save byte 0
+-    parameter integer AW = 8,                 // ring of 2^AW words
+-    parameter integer BACK = 16,              // words behind the furthest read kept readable
+     // TWO = 1: a second slot read the same way (the NDSDiag core's log, docs/diag.md): its ID, bridge window,
+     // SDRAM base and size; the run serves whichever slot the 0x0080 asked for
+     parameter bit TWO = 0,
+@@ -43,13 +38,14 @@ module nds_save_read #(
+     input wire clk, reset,
+     input wire rq, input wire [15:0] rq_id,   // core_bridge_cmd dataslot_requestread(_id), held until ack
+     output wire rq_ack,
++    input wire fl,                            // one clock: start a run without a 0x0080 (the save flush during play)
++    output wire ready,                        // the run's first words are in the ring
+     input wire [18:0] words,                  // save size in words: static (the boot program's save type), so
+                                               // both clocks read it directly (as core_top_ds's save facts)
+     input wire bridge_rd,
+     input wire [31:0] bridge_addr,
+     output wire selected,                     // bridge_addr is in WIN
+-    output reg [31:0] bridge_data = 0,
+-    output reg [15:0] runs = 0, errors = 0,
++    output reg [31:0] bridge_data = 0,        // the last read's word
+     // SDRAM side
+     input wire clk_bus, reset_bus,
+     output wire m_valid,
+@@ -57,109 +53,64 @@ module nds_save_read #(
+     input wire m_ready, m_rvalid,
+     input wire [31:0] m_rdata
+ );
+-    localparam integer DEPTH = 1 << AW;
+-    (* ramstyle = "M10K" *) reg [31:0] ring [0:DEPTH-1];
++    localparam integer AHEAD = 240;           // most words filled past the last read; 256 - AHEAD stay readable behind it
++    (* ramstyle = "M10K" *) reg [31:0] ring [0:255];
+ 
+     // ---------------- APF side ----------------
+-    reg gen = 0, acked = 0, rq_d = 0, rd_d = 0;
++    reg [1:0] gen = 0;
++    reg rq_d = 0, rd_d = 0;
+     reg sel2 = 0;                             // the run serves the second slot (TWO)
++    reg [8:0] ra = 9'h1FF;                    // the last word read (a new run: -1)
+     wire is1 = rq_id == SLOT_ID, is2 = TWO && rq_id == SLOT_ID2;
+-    wire [18:0] words_r = sel2 ? WORDS2 : words;
+-    reg [18:0] wp74 = 0;                      // words in the ring (seen late)
+-    // the furthest word read + 1 (rp) kept as its negative, nrq = -rp mod 2^19, with rnz = (rp != 0): a read takes
+-    // nrq = ~a, which is -(a + 1), so no incrementer; a - rp is a + {rnz, nrq} (2^20 - rp for rp > 0), and the SDRAM
+-    // side's wp - rp is wp + nrq. (A served a is below wp74 < 2^19, so a + 1 never wraps to 0 there.)
+-    reg [18:0] nrq = 0;
+-    reg rnz = 0;
+-    wire [18:0] rp = -nrq;                    // (the g_back path only)
+-    wire w_recv;
+-    wire [19:0] w_data;                       // {gen, filled}
+-    wire start = rq && (is1 || is2) && !rq_d;
++    wire start = rq && (is1 || is2) && !rq_d || fl;
++    wire [1:0] done_a;
++    assign ready = done_a == gen;
+     // core_bridge_cmd samples the ack from the clock it raises rq and sets rq_id,
+     // so a clock with rq low must not acknowledge
+-    assign rq_ack = rq && (!(is1 || is2) || acked && rq_d);
++    assign rq_ack = rq && (!(is1 || is2) || rq_d && ready);
+     assign selected = bridge_addr[31:24] == (sel2 ? WIN2 : WIN);
+     wire strobe = bridge_rd && !rd_d && selected;
+-    wire [18:0] a = bridge_addr[20:2];
+-    localparam [18:0] AHEAD = DEPTH - BACK;   // most words filled past the furthest read
+-    wire ready_all = wp74 >= (words_r < AHEAD ? words_r : AHEAD);
+-    reg [31:0] q = 0;
+-    reg serve = 0;
+-    // a + BACK >= rp (a 19-bit sum, wrapping as the compare does) and a >= rp from one subtraction a - rp: with
+-    // BACK = 2^B, a - rp >= -BACK is "a >= rp, or bits 18:B of a - rp all set"; for a in the last BACK words of the
+-    // 19-bit range the sum wraps to a[B-1:0], and the test is "a >= rp and bits 18:B of a - rp all set"
+-    localparam integer B = $clog2(BACK);
+-    wire in_back, a_ge_rp;
+-    generate if (BACK > 0 && (1 << B) == BACK) begin : g_back2
+-        wire [19:0] a_rp = {1'b0, a} + {rnz, nrq};
+-        wire rp_near = &a_rp[18:B];
+-        assign a_ge_rp = !a_rp[19];
+-`ifdef SAVE_READ_BACK_MUT
+-        assign in_back = a_ge_rp || rp_near;                // (mutant: the wrapped sum not modelled)
+-`else
+-        assign in_back = &a[18:B] ? a_ge_rp && rp_near : a_ge_rp || rp_near;
+-`endif
+-    end else begin : g_back
+-        assign in_back = a + BACK[18:0] >= rp;
+-        assign a_ge_rp = a >= rp;
+-    end endgenerate
+-    always @(posedge clk) q <= ring[a[AW-1:0]];
++    always @(posedge clk) if (strobe) bridge_data <= ring[bridge_addr[9:2]];
+     always @(posedge clk) begin
+         rq_d <= rq && (is1 || is2); rd_d <= bridge_rd;
+-        serve <= 0;
+-        if (reset) begin
+-            gen <= 0; acked <= 0; nrq <= 0; rnz <= 0; wp74 <= 0; runs <= 0; errors <= 0; bridge_data <= 0; sel2 <= 0;
+-        end else begin
+-            if (start) begin gen <= !gen; acked <= 0; nrq <= 0; rnz <= 0; wp74 <= 0; runs <= runs + 1'b1; sel2 <= is2; end
+-            else if (w_recv && w_data[19] == gen) wp74 <= w_data[18:0];
+-            if (!start && rq_d && !acked && ready_all) acked <= 1;
+-            if (strobe && !start) begin
+-                if (a < wp74 && in_back) begin
+-                    serve <= 1;
+-`ifdef SAVE_READ_NRQ_MUT
+-                    if (a_ge_rp) nrq <= ~a;                       // (mutant: rp's nonzero flag never set)
+-`else
+-                    if (a_ge_rp) begin nrq <= ~a; rnz <= 1; end
+-`endif
+-                end
+-                else begin
+-                    bridge_data <= 0;
+-                    if (a < words_r) errors <= errors + 1'b1;
+-                end
+-            end
+-            // q is ring[a] read at the strobe (bridge_addr holds through the read)
+-            if (serve) bridge_data <= q;
+-        end
++        if (reset) begin gen <= 0; ra <= 9'h1FF; sel2 <= 0; end
++        else if (start) begin gen <= {gen[0], !gen[1]}; ra <= 9'h1FF; sel2 <= is2 && !fl; end
++        else if (strobe) ra <= bridge_addr[10:2];
+     end
+-    wire [20:0] cmd_b;
+-    nds_bundle_cdc #(.W(21)) x_cmd (.a_clk(clk), .a_send(1'b1), .a_data({sel2, gen, nrq}), .a_busy(),
+-        .b_clk(clk_bus), .b_recv(), .b_data(cmd_b));
++    wire sel2_c;
++    wire [1:0] gen_c;
++    wire [8:0] ra_b;
++    nds_bundle_cdc #(.W(12)) x_cmd (.a_clk(clk), .a_send(1'b1), .a_data({sel2, gen, ra}), .a_busy(),
++        .b_clk(clk_bus), .b_recv(), .b_data({sel2_c, gen_c, ra_b}));
+ 
+     // ---------------- SDRAM side ----------------
+-    // cmd_b = {second slot, gen, -served}: a new gen restarts the fill at word 0
+-    reg gen_b = 0, busy = 0, sel2_b = 0;
+-    reg [18:0] wp = 0;
+-    wire [18:0] n_b = sel2_b ? WORDS2 : words, nrq_b = cmd_b[18:0];
+-    wire [18:0] ahd = wp + nrq_b;             // wp - rp
+-    wire room = ahd < AHEAD;
++    reg [1:0] gen_b = 0, done = 0;
++    reg busy = 0, issued = 0, sel2_b = 0;
++    reg [18:0] wp = 0;                        // words filled
++    wire [8:0] pos = wp[8:0] - ra_b;
++    // (pos above 384: a read past the fill, which the Pocket never does; filling goes on)
++    wire [18:0] n_b = sel2_b ? WORDS2 : words;
++    // (the end: wp first has all of the size's bits at the size itself, whatever the size)
++    wire more = (wp & n_b) != n_b && (pos <= AHEAD || pos[8:7] == 2'b11);
+     assign m_valid = busy;
+-    assign m_addr = (sel2_b ? BASE_W2 : BASE_W) + {5'b0, wp};
+-    reg issued = 0;
++    assign m_addr = (sel2_b ? BASE_W2 : BASE_W) | {5'b0, wp};       // (bases at multiples of 1 MiB)
+     always @(posedge clk_bus) begin
+-        if (reset_bus) begin gen_b <= 0; busy <= 0; issued <= 0; wp <= 0; end
++        if (reset_bus) begin gen_b <= 0; done <= 0; busy <= 0; issued <= 0; wp <= 0; end
+         else begin
+-            // a new run starts once no word of the old one is on its way
+-            if (cmd_b[19] != gen_b && !busy && !issued) begin gen_b <= cmd_b[19]; sel2_b <= TWO && cmd_b[20]; wp <= 0; end
++            if (!busy && !issued) begin
++                // a new run starts once no word of the old one is on its way
++                if (gen_c != gen_b) begin gen_b <= gen_c; sel2_b <= TWO && sel2_c; wp <= 0; end
++                else if (more) busy <= 1;
++                else done <= gen_b;
++            end
+             if (busy && m_ready) begin busy <= 0; issued <= 1; end
+-            else if (!busy && !issued && cmd_b[19] == gen_b && wp < n_b && room) busy <= 1;
+             if (issued && m_rvalid) begin
+                 issued <= 0;
+-                ring[wp[AW-1:0]] <= m_rdata;
++                ring[wp[7:0]] <= m_rdata;
+                 wp <= wp + 1'b1;
+             end
+         end
+     end
+-    nds_bundle_cdc #(.W(20)) x_fill (.a_clk(clk_bus), .a_send(1'b1), .a_data({gen_b, wp}), .a_busy(),
+-        .b_clk(clk), .b_recv(w_recv), .b_data(w_data));
++    nds_sync #(.W(2)) s_done (.clk(clk), .d(done), .q(done_a));
+ endmodule
+ `default_nettype wire
+diff --git a/sim/pocket/saveread/run.sh b/sim/pocket/saveread/run.sh
+new file mode 100755
+index 0000000..1fb033f
+--- /dev/null
++++ b/sim/pocket/saveread/run.sh
+@@ -0,0 +1,7 @@
++#!/bin/bash
++# nds_save_read against its version of 0.5.5 (base: a commit that has it), read as the Pocket reads a save
++cd "$(dirname "$0")/../../.." && o=$(mktemp -d)
++git show "${BASE:-4995b7c}:rtl/pocket/nds_save_read.sv" | sed 's/module nds_save_read/module old_save_read/' > $o/old.sv
++verilator --binary --timing -Wno-fatal -Wno-lint -Wno-style -O3 --top-module tb_save_read_eq --Mdir $o/obj \
++  sim/pocket/saveread/tb.sv rtl/pocket/nds_cdc.sv $o/old.sv "${NEW:-rtl/pocket/nds_save_read.sv}" > $o/log 2>&1 || { tail $o/log; exit 1; }
++$o/obj/Vtb_save_read_eq | grep -v '^- '; rm -rf $o
+diff --git a/sim/pocket/saveread/tb.sv b/sim/pocket/saveread/tb.sv
+new file mode 100644
+index 0000000..cce2c28
+--- /dev/null
++++ b/sim/pocket/saveread/tb.sv
+@@ -0,0 +1,76 @@
++`timescale 1ps/1ps
++// nds_save_read as the Pocket uses it, against its version before 2026-12-16 (old_save_read): 0x0080, the ack, then
++// 1 KiB pieces in order, each followed by a dummy read of the next word that the next piece reads again; the word
++// taken is what bridge_data holds when the next read starts. Random SDRAM waits, gaps and clock phase; every save
++// size, the second slot, the GBA save's among them, and runs abandoned midway.
++module tb_save_read_eq;
++    reg clk = 0, clkb = 0, reset = 1;
++    always #6734 clk = !clk;                  // 74.25 MHz
++    always #7463 clkb = !clkb;                // 67 MHz
++    reg rq = 0, rd = 0;
++    reg [15:0] id = 0;
++    reg [18:0] words = 19'd128;
++    reg [31:0] addr = 0;
++    wire [1:0] ack, sel, mv;
++    wire [31:0] data [0:1];
++    wire [23:0] ma [0:1];
++    reg [1:0] mr = 0, rv = 0;
++    reg [31:0] md [0:1];
++    old_save_read #(.TWO(1), .SLOT_ID2(16'd14), .WIN2(8'h74), .BASE_W2(24'h03_0000), .WORDS2(19'h0_8400)) o (.clk, .reset, .rq, .rq_id(id), .rq_ack(ack[0]), .words,
++        .bridge_rd(rd), .bridge_addr(addr), .selected(sel[0]), .bridge_data(data[0]), .runs(), .errors(),
++        .clk_bus(clkb), .reset_bus(reset), .m_valid(mv[0]), .m_addr(ma[0]), .m_ready(mr[0]), .m_rvalid(rv[0]), .m_rdata(md[0]));
++    nds_save_read #(.TWO(1), .SLOT_ID2(16'd14), .WIN2(8'h74), .BASE_W2(24'h03_0000), .WORDS2(19'h0_8400)) n (.clk, .reset, .rq, .rq_id(id), .rq_ack(ack[1]), .fl(1'b0), .ready(), .words,
++        .bridge_rd(rd), .bridge_addr(addr), .selected(sel[1]), .bridge_data(data[1]),
++        .clk_bus(clkb), .reset_bus(reset), .m_valid(mv[1]), .m_addr(ma[1]), .m_ready(mr[1]), .m_rvalid(rv[1]), .m_rdata(md[1]));
++    function automatic [31:0] mem(input [23:0] a); mem = {8'h5A, a} * 32'h9E37_79B1 ^ {a[7:0], 24'd0}; endfunction
++    int w [0:1], st [0:1];
++    reg [23:0] la [0:1];
++    always @(posedge clkb) for (int i = 0; i < 2; i++) begin
++        mr[i] <= 0; rv[i] <= 0;
++        if (st[i] == 0 && mv[i] && !mr[i]) begin if ($urandom % 3 == 0) begin mr[i] <= 1; la[i] = ma[i]; st[i] = 1; w[i] = $urandom % 64 == 0 ? 300 : $urandom % 12; end end
++        else if (st[i] == 1) begin if (w[i] == 0) begin rv[i] <= 1; md[i] <= mem(la[i]); st[i] = 0; end else w[i]--; end
++    end
++    int bad [0:1], n_words = 0;
++    reg [31:0] got [0:1];
++    task automatic read1(input [31:0] a);     // the Pocket's read: the word returned is the one before's
++        @(posedge clk); got[0] = data[0]; got[1] = data[1];
++        addr <= a; rd <= 1; repeat (2 + $urandom % 3) @(posedge clk); rd <= 0; repeat (gap + $urandom % 12) @(posedge clk);
++    endtask
++    int gap = 30;
++    task automatic want(input [23:0] a, input int k);
++        n_words++;
++        for (int i = 0; i < 2; i++) if (got[i] !== mem(a)) begin
++            bad[i]++; if (bad[i] < 4) $display("%s: word %0d of %0d: %h, expected %h", i ? "new" : "old", k, words, got[i], mem(a));
++        end
++    endtask
++    task automatic pieces(input [31:0] win, input [23:0] base, input int len, input int stop);
++        int k;
++        for (k = 0; k < len && k < stop; k += 256) begin
++            read1(win + 4 * k);
++            for (int j = k + 1; j <= len && j <= k + 256; j++) begin read1(win + 4 * j); want(base + 24'(j - 1), j - 1); end
++            repeat ($urandom % 400) @(posedge clk);
++        end
++    endtask
++    task automatic quit(input int slot, input int stop);
++        int t;
++        @(posedge clk); id <= slot; rq <= 1; t = 0;
++        repeat (3) @(posedge clk);
++        while (ack != 2'b11 && t < 200000) begin @(posedge clk); t++; end
++        if (ack != 2'b11) begin $display("no ack: %b", ack); bad[1]++; end
++        rq <= 0; repeat (20) @(posedge clk);
++        if (slot == 14) pieces(32'h7400_0000, 24'h03_0000, 33792, stop); else pieces(32'h6000_0000, 24'h04_0000, words, stop);
++    endtask
++    initial begin
++        bad[0] = 0; bad[1] = 0; st[0] = 0; st[1] = 0;
++        repeat (20) @(posedge clk); reset <= 0; repeat (20) @(posedge clk);
++        for (int r = 0; r < 60; r++) begin
++            case ($urandom % 6) 0: words = 128; 1: words = 2048; 2: words = 16384; 3: words = 128; 4: words = 2048; 5: words = r == 59 ? 262144 : 32768; endcase
++            gap = 26 + $urandom % 30;
++            quit($urandom % 4 == 0 ? 14 : 10, $urandom % 4 == 0 ? 700 : 1 << 20);
++        end
++        words = 262144; gap = 26; quit(10, 1 << 20);      // 1 MiB
++        quit(14, 1 << 20); words = 0; quit(10, 0); words = 128; quit(14, 1 << 20);
++        $display("%s: %0d words read, wrong: old %0d, new %0d", bad[0] == 0 && bad[1] == 0 && n_words > 500000 ? "SAVE PASS" : "SAVE FAIL", n_words, bad[0], bad[1]);
++        $finish;
++    end
++endmodule
+diff --git a/sim/pocket_ds/tb_ds_pocket.sv b/sim/pocket_ds/tb_ds_pocket.sv
+index d99f31d..4cbf385 100644
+--- a/sim/pocket_ds/tb_ds_pocket.sv
++++ b/sim/pocket_ds/tb_ds_pocket.sv
+@@ -998,7 +998,7 @@ module tb_ds_pocket;
+             end
+         end
+         $fclose(fd);
+-        $display("%0s: exported %0d bytes, reader errors %0d, runs %0d", slot == 10 ? "save" : "diag", size, dut.save_read.errors, dut.save_read.runs);
++        $display("%0s: exported %0d bytes", slot == 10 ? "save" : "diag", size);
+     endtask
+ 
+     // +busprof: ARM9 fabric requests by region (b9_addr[27:24]) and kind: count, request->ack clocks, ack->next
