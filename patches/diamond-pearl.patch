@@ -1,0 +1,227 @@
+diff --git a/rtl/pocket/nds_combine.sv b/rtl/pocket/nds_combine.sv
+index 6ce5a35..11ed8a3 100644
+--- a/rtl/pocket/nds_combine.sv
++++ b/rtl/pocket/nds_combine.sv
+@@ -1,5 +1,5 @@
+ // SPDX-License-Identifier: GPL-3.0-or-later
+-// The combined layout (nds_video layout 3): which touch-screen panel Pokemon Platinum's battle has up, told from a
++// The combined layout (nds_video layout 3): which touch-screen panel the battle of Pokemon Platinum, Diamond or Pearl has up, told from a
+ // few pixels of the finished picture, (nds_combine_map.sv: where each shown pixel is cut from). The panels' colours and places were
+ // first measured by FullDex (https://github.com/mamesj/fulldex, GPLv3, frontend/main.cpp gen4BattleInput).
+ // Reference model: sim/pocket/combine/model.py (sim/pocket/combine/run.sh compares every pixel).
+@@ -12,24 +12,30 @@ module nds_combine (
+     input wire [17:0] px_rgb,               // {b, g, r}
+     output reg [1:0] mode = 0,              // 0 top screen, 1 commands, 2 moves, 3 a touch-screen page (Bag, party)
+     output wire cmd,                        // the commands are up (mode 1)
+-    output reg ask = 0,                     // ... and they are a prompt's two buttons (YES/NO, "Use next Pokemon" ...)
++    output reg ask = 0,                     // ... and they are one strip: a prompt's two buttons (YES/NO, "Use next Pokemon" ...)
++    output reg alone = 0,                   // ... or the first battle's FIGHT, the only button there
+     output reg sel = 0,                     // FIGHT, or one of the prompt's, is the chosen one
+     output reg sel_no = 0                   // ... the prompt's lower one
+ );
+     wire [5:0] r = px_rgb[5:0], g = px_rgb[11:6], b = px_rgb[17:12];
+-    wire red    = r >= 6'd46 && g < 6'd30 && b < 6'd30;
+-    wire blue   = b >= 6'd38 && r < 6'd28 && g >= 6'd23 && g < 6'd50;
+-    wire orange = r >= 6'd46 && g >= 6'd28 && g < 6'd50 && b < 6'd28;
++    // Diamond and Pearl draw the same panels with darker insides, always the same shades: FIGHT and YES {38, 20, 20},
++    // RUN and CANCEL {10, 20, 28}, NO {8, 16, 20}.
++    wire red    = (r >= 6'd46 && g < 6'd30 && b < 6'd30) || (r[5:2] == 4'd9 && g[5:2] == 4'd5 && b[5:2] == 4'd5);
++    // (little red in either: the plain touch screens of Diamond and Pearl's overworld {26, 38, 44} and party {24, 36, 46},
++    // and of the introduction's help pages {26, 28, 60}, are no buttons)
++    wire blue   = r < 6'd16 && ((b >= 6'd38 && g >= 6'd23 && g < 6'd50) || (r[5:2] == 4'd2 && g[5:3] == 3'd2 && b[5:4] == 2'd1 && b[3:2] != 2'd0));
+     wire white  = r >= 6'd59 && g >= 6'd59 && b >= 6'd59;
+     wire [6:0] rg = {1'b0, r} - {1'b0, g} + 7'd2, rb = {1'b0, r} - {1'b0, b} + 7'd2;
+     wire grey   = r >= 6'd23 && r < 6'd50 && rg < 7'd5 && rb < 7'd5;
+-    reg s_red = 0, s_or = 0, s_b0 = 0, s_b1 = 0, s_b2 = 0, s_sel = 0, s_g0 = 0, s_g1 = 0, s_w = 0, s_ob = 0, s_y = 0, s_n = 0;
++    reg s_red = 0, s_r2 = 0, s_b0 = 0, s_b1 = 0, s_b2 = 0, s_sel = 0, s_g0 = 0, s_g1 = 0, s_w = 0, s_ob = 0, s_y = 0, s_n = 0, s_gap = 0;
+     reg [6:0] hold = 0;                     // frames after a panel or page in which a page may open
+     always @(posedge clk) if (px_valid) begin
+         if (bot_px) case ({px_line, px_x})
+             {8'd27, 8'd2}:    s_sel <= red;
+             {8'd60, 8'd128}:  s_red <= red;
+-            {8'd160, 8'd40}:  begin s_or <= orange; s_ob <= blue; end
++            {8'd160, 8'd40}:  s_ob <= blue;
++            {8'd100, 8'd48}:  s_r2 <= red;      // FIGHT's lower left, between a prompt's buttons
++            {8'd50, 8'd124}:  s_gap <= g[5];    // a move's outline, or the background between two targets
+             {8'd42, 8'd9}:    s_y <= red;       // the cursor's corner on the upper button, on the lower one
+             {8'd113, 8'd9}:   s_n <= red;
+             {8'd166, 8'd40}:  s_b0 <= blue;
+@@ -43,13 +49,14 @@ module nds_combine (
+             default: ;
+         endcase
+     end
+-    wire is_ask = s_red && s_ob, is_cmd = s_red && s_or && s_b1 || is_ask, is_mov = s_b0 && s_b1 && s_b2;
+-    wire is_page = (hold != 0 && s_g0 && s_g1) || (mode == 2'd3 && !s_w);
++    wire is_ask = s_red && s_ob, is_fight = s_red && s_r2, is_cmd = is_ask || is_fight;
++    wire is_four = s_b0 && s_b1 && s_b2, is_mov = is_four && !s_gap;       // else a double battle's targets: the whole page
++    wire is_page = is_four || (hold != 0 && s_g0 && s_g1) || (mode == 2'd3 && !s_w);
+     assign cmd = mode == 2'd1;
+     always @(posedge clk)
+-        if (reset || !en) begin mode <= 0; hold <= 0; ask <= 0; sel <= 0; sel_no <= 0; end
++        if (reset || !en) begin mode <= 0; hold <= 0; ask <= 0; alone <= 0; sel <= 0; sel_no <= 0; end
+         else if (frame_end) begin
+-            ask <= is_ask; sel <= is_ask ? s_y || s_n : is_cmd && s_sel; sel_no <= s_n;
++            ask <= is_ask || !s_b1; alone <= !is_ask; sel <= is_ask ? s_y || s_n : is_fight && s_b1 && s_sel; sel_no <= s_n;
+             mode <= is_cmd ? 2'd1 : is_mov ? 2'd2 : is_page ? 2'd3 : 2'd0;
+             if (is_cmd || is_mov || is_page) hold <= 7'd120;
+             else if (hold != 0) hold <= hold - 1'b1;
+diff --git a/rtl/pocket/nds_combine_map.sv b/rtl/pocket/nds_combine_map.sv
+index 50d3742..3b9767c 100644
+--- a/rtl/pocket/nds_combine_map.sv
++++ b/rtl/pocket/nds_combine_map.sv
+@@ -1,7 +1,7 @@
+ // SPDX-License-Identifier: GPL-3.0-or-later
+ // Generated by sim/pocket/combine/gen_map.py from model.py; do not edit.
+ // Line k of the combined picture's lower part, segment seg (commands: 0 FIGHT, 1 BAG and POKeMON, 2 RUN; moves: 0; a YES/NO
+-// prompt: moves and 1):
++// prompt: moves and 1; the first battle's FIGHT alone: moves and 2):
+ // the bottom-screen row to read, and for each of its 128 words (two pixels), in order as they come (take), whether it
+ // shows and where. seg_start: the clock before a segment's first word can come, seg already its number.
+ `default_nettype none
+@@ -18,7 +18,7 @@ module nds_combine_map (
+ );
+     reg [7:0] off;
+     always @* case ({moves, seg})
+-        3'd0: off = k >= 7'd32 ? 8'd89 : k >= 7'd10 ? 8'd60 : 8'd34;
++        3'd0, 3'd6: off = k >= 7'd32 ? 8'd89 : k >= 7'd10 ? 8'd60 : 8'd34;
+         3'd1: off = k >= 7'd25 ? 8'd154 : k >= 7'd11 ? 8'd152 : 8'd145;
+         3'd2: off = k >= 7'd30 ? 8'd154 : k >= 7'd15 ? 8'd155 : 8'd152;
+         3'd4: off = k >= 7'd79 ? 8'd57 : k >= 7'd51 ? 8'd53 : k >= 7'd43 ? 8'd46 : k >= 7'd36 ? 8'd36 : k >= 7'd8 ? 8'd32 : 8'd25;
+diff --git a/rtl/pocket/nds_video.sv b/rtl/pocket/nds_video.sv
+index 6396f23..aa68ab1 100644
+--- a/rtl/pocket/nds_video.sv
++++ b/rtl/pocket/nds_video.sv
+@@ -15,7 +15,7 @@
+ // plus 230 is odd.
+ // One screen, 256 x 230 (10:9, the Pocket's shape), scaler slot 0: the top screen full width and, under it, the touch
+ // screen's buttons, cut from the bottom screen at 1:1 (nds_combine: Pokemon Platinum's battles); or the bottom screen
+-// alone when a page of it is up (Bag, party) or with flip (SELECT + L or R, and in touch mode). Rows 0-191 (0-143 with
++// alone when a page of it is up (Bag, party, a double battle's targets) or with flip (SELECT + L or R, and in touch mode). Rows 0-191 (0-143 with
+ // the moves up) go out live; the rest are 4,096-clock lines from DS line 195 (147). The bottom screen's lines are
+ // written to SDRAM (BUF_W, 128 words per line) when they are complete and read back into a two-line ring.
+ // The top screen is engine A if POWCNT1 bit 15 is set, else engine B
+@@ -65,7 +65,7 @@ module nds_video #(parameter [23:0] BUF_W = 24'h38_0000) (
+     reg [12:0] hc = 0;                      // clk_sys clocks into the DS line (0..4259)
+     reg [8:0] dl = 0;
+     wire [1:0] cb_mode;                     // combined: what the last whole frame showed (nds_combine)
+-    wire cb_cmd, cb_sel, cb_ask, cb_no;
++    wire cb_cmd, cb_sel, cb_ask, cb_alone, cb_no;
+     reg cb_page = 0, cb_moves = 0;          // ... taken for the frame being drawn (line 0) / sent (line 2)
+     reg cb_page_o = 0, cb_moves_o = 0;
+     reg top_a = 0;                          // engine A is the top screen at line 0 (NDS_SWAP_LINE0_MUT: the frame's)
+@@ -119,7 +119,7 @@ module nds_video #(parameter [23:0] BUF_W = 24'h38_0000) (
+ 
+     nds_combine combine (.clk(clk), .reset(reset), .en(1'b1), .frame_end(line_start && vcount == 9'd193),
+         .px_valid(px_valid), .bot_px(bot_px), .px_line(px_line), .px_x(px_x), .px_rgb(px_rgb),
+-        .mode(cb_mode), .cmd(cb_cmd), .ask(cb_ask), .sel(cb_sel), .sel_no(cb_no));
++        .mode(cb_mode), .cmd(cb_cmd), .ask(cb_ask), .alone(cb_alone), .sel(cb_sel), .sel_no(cb_no));
+ 
+     // ---------------- the bottom screen to SDRAM ----------------
+     // two-line stage of RGB565 pairs; a line is written once its x = 255 is in
+@@ -181,7 +181,7 @@ module nds_video #(parameter [23:0] BUF_W = 24'h38_0000) (
+     wire [6:0] cb_dst;
+     wire cb_we;
+     wire [7:0] last_k = cb_moves_o ? 8'd86 : 8'd38;    // the pad line
+-    nds_combine_map cmap (.clk(clk), .moves(cb_moves_o || cb_ask), .k(f_k[6:0]), .seg(cb_ask ? 2'd1 : seg), .word({fq, fw}), .seg_start(r_req && fq == 0), .take(r_rvalid),
++    nds_combine_map cmap (.clk(clk), .moves(cb_moves_o || cb_ask), .k(f_k[6:0]), .seg(cb_ask && !cb_moves_o ? {cb_alone, !cb_alone} : seg), .word({fq, fw}), .seg_start(r_req && fq == 0), .take(r_rvalid),
+         .row(cb_row), .dst(cb_dst), .we(cb_we));
+     wire cb_begin = line_start && vcount == (cb_moves_o ? 9'd146 : 9'd194);
+     wire cb_fetch = cb_moves_o || (cb_cmd && !cb_page_o);   // neither: black lines, nothing to fetch
+diff --git a/sim/pocket/combine/model.py b/sim/pocket/combine/model.py
+index 290eb52..7b7d535 100644
+--- a/sim/pocket/combine/model.py
++++ b/sim/pocket/combine/model.py
+@@ -1,4 +1,4 @@
+-"""Reference model of nds_video's combined layout (layout 3) for a run of frames."""
++"""Reference model of nds_video's combined picture for a run of frames."""
+ import numpy as np
+ def rng(*s): return [v for a,b in s for v in range(a,b+1)]
+ CMD=[(rng((22,27),(84,147),(230,235)), rng((34,43),(70,91),(121,126))),      # FIGHT
+@@ -6,28 +6,37 @@ CMD=[(rng((22,27),(84,147),(230,235)), rng((34,43),(70,91),(121,126))),      # F
+      (rng((88,99),(114,143),(156,167)),rng((152,166),(170,184),(184,191))),  # RUN
+      (rng((176,183),(190,243),(246,253)),rng((145,155),(163,176),(179,191)))]# POKeMON
+ MOV=rng((25,32),(40,67),(72,78),(89,96),(104,131),(136,142))
++ASK=[k+(127 if k>=37 else 110 if k>=24 else 91 if k>=19 else 74 if k>=18 else 57 if k>=5 else 39) for k in range(38)]  # two-button prompts
+ def classify(t,b,st):
+-    mode,_,hold=st; s=lambda a,y,x:[int(v) for v in a[y,x]]
+-    red=lambda p:p[0]>=46 and p[1]<30 and p[2]<30
+-    blue=lambda p:p[2]>=38 and p[0]<28 and 23<=p[1]<50
+-    orange=lambda p:p[0]>=46 and 28<=p[1]<50 and p[2]<28
++    """(mode, the chosen button: 0 none, 1 FIGHT or the prompt's upper, 2 its lower; the rows of a full-width strip; frames a page may open in)"""
++    mode,_,_,hold=st; s=lambda a,y,x:[int(v) for v in a[y,x]]
++    q=lambda p,*r: all(a<=v<=z for v,(a,z) in zip(p,r))          # Diamond and Pearl's shades
++    red=lambda p:p[0]>=46 and p[1]<30 and p[2]<30 or q(p,(36,39),(20,23),(20,23))
++    blue=lambda p:p[2]>=38 and p[0]<16 and 23<=p[1]<50 or q(p,(8,11),(16,23),(20,31))
+     grey=lambda p:23<=p[0]<50 and abs(p[0]-p[1])<3 and abs(p[0]-p[2])<3
+-    if red(s(b,60,128)) and orange(s(b,160,40)) and blue(s(b,166,128)): return 1,red(s(b,27,2)),120
+-    if all(blue(s(b,166,x)) for x in (40,128,216)): return 2,False,120
+-    if (hold and grey(s(t,184,120)) and grey(s(t,184,200))) or (mode==3 and min(s(t,184,200))<59): return 3,False,120
+-    return 0,False,max(hold-1,0)
++    if red(s(b,60,128)):
++        if blue(s(b,160,40)): return 1,2 if red(s(b,113,9)) else int(red(s(b,42,9))),ASK,120
++        if red(s(b,100,48)):
++            if not blue(s(b,166,128)): return 1,0,CMD[0][1],120             # the first battle: FIGHT alone
++            return 1,int(red(s(b,27,2))),None,120
++    if all(blue(s(b,166,x)) for x in (40,128,216)): return (2 if s(b,50,124)[1]<32 else 3),0,None,120    # moves, targets
++    if (hold and grey(s(t,184,120)) and grey(s(t,184,200))) or (mode==3 and min(s(t,184,200))<59): return 3,0,None,120
++    return 0,0,None,max(hold-1,0)
+ def x8(a): return (a<<2|a>>4).astype(np.uint8)                   # 6 bits as the live path sends them
+ def x565(a):                                                      # the buffered path: RGB565
+     r,g,b=a[...,0]>>1,a[...,1],a[...,2]>>1
+     return np.stack([r<<3|r>>2,g<<2|g>>4,b<<3|b>>2],-1).astype(np.uint8)
+ def run(frames):
+     """frames: 384x256x3 arrays, 8 bits. Yields (mode, 230x256x3)."""
+-    st=(0,False,0)
++    st=(0,0,None,0)
+     for f in frames:
+         f=f>>2; t,b=f[:192],f[192:]; last=st[0]; st=classify(t,b,st); o=np.zeros((230,256,3),np.uint8)
+         o[:192]=x8(b if last==3 else t)
+         if last==2: o[144:]=x565(b[MOV])
+-        elif st[0]==1:
++        elif st[0]==1 and last!=3 and st[2]:
++            o[192:]=x565(b[st[2]]); n=st[1]
++            if n: u,v=((19,37),(0,18))[n==1]; o[192+u:193+v,[0,1,254,255]]=255; o[[192+u,193+u,192+v]]=255
++        elif st[0]==1 and last!=3:
+             x=0
+             for c,r in CMD: o[192:,x:x+len(c)]=x565(b[np.ix_(r,c)]); x+=len(c)
+             if st[1]: o[192:194,:76]=o[228:,:76]=o[192:,:2]=o[192:,74:76]=255
+diff --git a/sim/pocket/combine/run.sh b/sim/pocket/combine/run.sh
+index 193eea1..d4b0194 100755
+--- a/sim/pocket/combine/run.sh
++++ b/sim/pocket/combine/run.sh
+@@ -1,10 +1,9 @@
+ #!/bin/bash
+-# sim/pocket/combine/run.sh FRAMES_DIR [LAYOUT]: nds_video's combined layout against model.py, every pixel of every
++# sim/pocket/combine/run.sh FRAMES_DIR: nds_video's one-screen picture against model.py, every pixel of every
+ # frame. FRAMES_DIR holds 256x384 PPMs (top screen over bottom) of consecutive frames; none are kept in the repository.
+ set -e
+ here=$(cd "$(dirname "$0")" && pwd); root=$here/../../..; w=$(mktemp -d); mkdir $w/out
+ verilator --cc --exe --build -O3 -Wno-fatal -Wno-WIDTH --top-module nds_video -Mdir $w/obj $root/rtl/pocket/nds_combine.sv $root/rtl/pocket/nds_combine_map.sv $root/rtl/pocket/nds_video.sv $here/tb.cpp > $w/build.log 2>&1 || { tail -30 $w/build.log; exit 1; }
+-$w/obj/Vnds_video ${2:-3} $w/out "$1"/*.ppm > $w/run.log
++$w/obj/Vnds_video 0 $w/out "$1"/*.ppm > $w/run.log
+ echo "output in $w"
+-[ "${2:-3}" = 3 ] || { tail -2 $w/run.log; exit 0; }
+ python3 $here/check.py "$1" $w/out $w/run.log
+diff --git a/sim/pocket/combine/tb.cpp b/sim/pocket/combine/tb.cpp
+index 5f5a9dd..770ab1e 100644
+--- a/sim/pocket/combine/tb.cpp
++++ b/sim/pocket/combine/tb.cpp
+@@ -1,5 +1,5 @@
+ // Drives nds_video with recorded DS frames (256x384 PPMs, top screen over bottom) and writes what leaves for the
+-// APF scaler.  usage: tb LAYOUT OUTDIR frame.ppm...   Prints each frame's DE lines and scaler slot.
++// APF scaler.  usage: tb FLIP OUTDIR frame.ppm...   Prints each frame's DE lines and scaler slot.
+ #include "Vnds_video.h"
+ #include "verilated.h"
+ #include <cstdio>
+@@ -10,9 +10,9 @@
+ typedef std::vector<unsigned char> V;
+ static V rd(const char*p){FILE*f=fopen(p,"rb");int w,h,m;if(!f||fscanf(f,"P6 %d %d %d",&w,&h,&m)!=3)exit(2);fgetc(f);V d(w*h*3);if(fread(d.data(),1,d.size(),f)!=d.size())exit(3);fclose(f);return d;}
+ int main(int c,char**v){
+-  auto*t=new Vnds_video;int layout=atoi(v[1]);std::string out=v[2];std::vector<unsigned>mem(1<<22);srand(1);
++  auto*t=new Vnds_video;int flip=atoi(v[1]);std::string out=v[2];std::vector<unsigned>mem(1<<22);srand(1);
+   std::vector<V>fr;for(int i=3;i<c;i++)fr.push_back(rd(v[i]));
+-  t->reset=1;t->swap=1;t->layout_in=layout;t->clk=0;long cyc=0;
++  t->reset=1;t->swap=1;t->flip=flip;t->clk=0;long cyc=0;
+   std::deque<unsigned>rq;int rwait=0,wwait=0;std::vector<unsigned>line;std::vector<std::vector<unsigned>>pic;int slot=-1,fidx=0;bool pde=false,pvs=false;
+   int vc=255,hc=0;const V*cur=&fr[0];int fi=-1;
+   auto flush=[&](){ if(fidx>0&&!pic.empty()){char p[300];snprintf(p,300,"%s/%04d.ppm",out.c_str(),fidx-1);FILE*f=fopen(p,"wb");int h=pic.size();fprintf(f,"P6\n256 %d\n255\n",h);int bad=0;for(auto&l:pic){if(l.size()!=256)bad++;for(int x=0;x<256;x++){unsigned q=x<(int)l.size()?l[x]:0xFF00FF;fputc(q>>16&255,f);fputc(q>>8&255,f);fputc(q&255,f);}}fclose(f);printf("frame %d lines %d badlen %d slot %d underruns %d\n",fidx-1,h,bad,slot,(int)t->underruns);}pic.clear();fidx++;};
