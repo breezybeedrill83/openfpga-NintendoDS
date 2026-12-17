@@ -1,0 +1,1272 @@
+diff --git a/rtl/ds/nds_fabric.sv b/rtl/ds/nds_fabric.sv
+index d410e56..6eff6ed 100644
+--- a/rtl/ds/nds_fabric.sv
++++ b/rtl/ds/nds_fabric.sv
+@@ -98,11 +98,20 @@ module nds_fabric #(
+     // main RAM) is read and written in one grant: a read that ends in S_DONE hands over to the unit's write there
+     // (16-bit: the half read, both lanes; the destination's half enabled) and dm_ack comes once, with the write.
+     // The 32-bit main-RAM units keep their earlier handoffs (a line hit in S_GO, the fill's last beat). 0: as before
+-    parameter integer DMA_UALL = 0
++    parameter integer DMA_UALL = 0,
++    // 1: accesses to the GBA slot go out on gs_* and wait for gs_done (nds_gbaslot); 0: the slot is empty
++    parameter integer GBA_SLOT = 0
+ ) (
+     input  logic        clk,
+     input  logic        rst,
+     input  logic [1:0]  wramcnt,
++    output wire         gs_req,         // GBA_SLOT: held, with the access on gs_*, until gs_done
++    output wire         gs_we,
++    output wire  [25:0] gs_addr,
++    output wire  [3:0]  gs_be,
++    output wire  [31:0] gs_wdata,
++    input  wire         gs_done,
++    input  wire  [31:0] gs_q,
+     input  logic        pb_busy,        // the ARM7 data side has the RAMs' port B this cycle
+     // DMA (nds_sys)
+     input  logic        dm_req,
+@@ -291,6 +300,9 @@ module nds_fabric #(
+         end
+     end
+ 
++    assign gs_req = GBA_SLOT != 0 && st == S_GO && tgt == T_GBA;
++    assign gs_we = we, gs_addr = addr[25:0], gs_be = be, gs_wdata = wdata;
++
+     // byte writes by the ARM9 to palette, VRAM and OAM are ignored
+     wire byte_w   = be == 4'b0001 || be == 4'b0010 || be == 4'b0100 || be == 4'b1000;
+     wire drop_w9  = we && !cpu && mst != 2'd0 && byte_w && (tgt == T_PAL || tgt == T_OAM || tgt == T_VRAM);
+@@ -646,7 +658,8 @@ module nds_fabric #(
+                           else if (!gx_hold && !pk_hold && io_go2) st <= S_WAIT;
+                     T_VRAM: st <= drop_w9 ? S_DONE : S_WAIT;
+                     // the empty slot reads all ones, whichever CPU EXMEMCNT gives it (docs/ds-rules.md)
+-                    T_GBA: begin rdata <= 32'hFFFF_FFFF; st <= S_DONE; end
++                    T_GBA: if (GBA_SLOT == 0) begin rdata <= 32'hFFFF_FFFF; st <= S_DONE; end
++                           else if (gs_done) begin rdata <= gs_q; st <= S_DONE; end
+                     default: begin rdata <= 32'd0; st <= S_DONE; end
+                 endcase
+             end
+diff --git a/rtl/ds/nds_top.sv b/rtl/ds/nds_top.sv
+index 6a21b3a..3bd7f21 100644
+--- a/rtl/ds/nds_top.sv
++++ b/rtl/ds/nds_top.sv
+@@ -170,6 +170,7 @@ module nds_top #(
+     parameter integer MR_BLOCK = 1,  // 1: the ARM9's 32-byte main-RAM blocks (mr_n8/mr_wnext; nds_fabric); on with 3D off (KH speed set)
+     parameter integer A7_IO = 0,     // 1: an ARM7 request goes before an ARM9 DMA unit (nds_fabric A7_IO; the DS's ARM7 bus)
+     parameter integer DMA_FILL1 = 0, // 1: a DMA run from a fill word reads it once (sys_dma FILL1)
++    parameter integer GBA_SLOT = 0,  // 1: the GBA slot's accesses on gs_* (rtl/pocket/nds_gbaslot.sv); 0: an empty slot
+     parameter integer DMA_UALL = 0,  // 1 (with DMA_UNIT): every ARM9 unit with a DS route in one fabric grant (plan-next 16.15)
+     parameter integer VR_RFIX = 0,   // nds_vram VR_RFIX: bit 0 address-checked line invalidation, bit 1 reads wait on pr_hit
+     parameter integer DMA_UNIT = 0,  // 1: an ARM9 DMA unit from main RAM is one fabric request (sys_dma FAST, nds_fabric DMA_FAST)
+@@ -326,6 +327,12 @@ module nds_top #(
+     output logic [3:0]  mon_be,
+     output logic [31:0] mon_wdata,
+     output logic        stat_late,
++    output wire         gs_req, gs_we,  // GBA_SLOT (nds_fabric)
++    output wire  [25:0] gs_addr,
++    output wire  [3:0]  gs_be,
++    output wire  [31:0] gs_wdata,
++    input  wire         gs_done,
++    input  wire  [31:0] gs_q,
+     output logic        hurry2d,        // nds_disp HURRY_AT (G2D_HURRY): the 2D engine's VRAM blocks are urgent
+     output logic        rg_wlast,       // nds_gpu3d rg_wlast
+     output logic        rg_hurry,       // nds_g3d_ring RH_AT (G3D_RH_AT): the ring's read is urgent
+@@ -695,7 +702,8 @@ module nds_top #(
+     logic [7:0] io_tmr_oh;               // timer writes, decoded by the fabric on its grant edge
+     logic io_cart_hit;
+     logic [2:0] io_cart_reg;
+-    nds_fabric #(.A9_CWF((A9_OPT >> 30) & 1), .MR_BLOCK(MR_BLOCK), .BOOT_SRAM(BOOT_SRAM), .OAM_SHARE(OAM_SHARE), .A7_IO(A7_IO), .DMA_FAST(DMA_UNIT != 0), .DMA_RA(DMA_RA), .DMA_B8(DMA_B8), .DMA_PACE(DMA_PACE), .DMA_PACE_GX(DMA_PACE_GX), .DMA_GX(GPU3D != 0 ? DMA_GX : 0), .DMA_PW(DMA_PW), .PO_WD(PO_WD), .DMA_IOF(DMA_IOF), .GX_REL(GX_REL), .DMA_PMM(DMA_PMM), .A7_FIRST(A7_FIRST), .DMA_UALL(DMA_UNIT != 0 && DMA_UALL != 0 ? 1 : 0)) u_fab (.clk, .rst, .wramcnt, .pb_busy(use_d),
++    nds_fabric #(.GBA_SLOT(GBA_SLOT), .A9_CWF((A9_OPT >> 30) & 1), .MR_BLOCK(MR_BLOCK), .BOOT_SRAM(BOOT_SRAM), .OAM_SHARE(OAM_SHARE), .A7_IO(A7_IO), .DMA_FAST(DMA_UNIT != 0), .DMA_RA(DMA_RA), .DMA_B8(DMA_B8), .DMA_PACE(DMA_PACE), .DMA_PACE_GX(DMA_PACE_GX), .DMA_GX(GPU3D != 0 ? DMA_GX : 0), .DMA_PW(DMA_PW), .PO_WD(PO_WD), .DMA_IOF(DMA_IOF), .GX_REL(GX_REL), .DMA_PMM(DMA_PMM), .A7_FIRST(A7_FIRST), .DMA_UALL(DMA_UNIT != 0 && DMA_UALL != 0 ? 1 : 0)) u_fab (.clk, .rst, .wramcnt, .pb_busy(use_d),
++        .gs_req, .gs_we, .gs_addr, .gs_be, .gs_wdata, .gs_done, .gs_q,
+         .dm_req, .dm_we, .dm_cpu, .dm_size32, .dm_addr, .dm_src, .dm_unit, .dm_more, .dm_dst, .dx_valid, .dx_ready, .dx_idle, .dm_wdata, .dm_ack, .dm_rdata,
+         .a9_req(b9_req && !(DMA9_RUN != 0 && dma_busy[0])), .a9_we(b9_we), .a9_addr(b9_addr), .a9_be(b9_be), .a9_tmr(b9_tmr), .a9_wdata(b9_wdata),
+         .a9_ack(b9_ack), .a9_rdata(b9_rdata), .a9_n8(b9_n8), .a9_rvalid(b9_rvalid), .a9_wnext(b9_wnext),
+diff --git a/rtl/pocket/core_top_ds.sv b/rtl/pocket/core_top_ds.sv
+index ca04b40..b58f726 100644
+--- a/rtl/pocket/core_top_ds.sv
++++ b/rtl/pocket/core_top_ds.sv
+@@ -315,10 +315,15 @@ module core_top #(
+     input wire [15:0] cont4_trig
+ );
+     assign port_ir_tx = 0, port_ir_rx_disable = 1;
+-    assign cart_tran_bank1 = 8'bz, cart_tran_bank2 = 8'bz, cart_tran_bank3 = 8'bz;
+-    assign cart_tran_bank1_dir = 0, cart_tran_bank2_dir = 0, cart_tran_bank3_dir = 0;
+-    assign cart_tran_bank0 = 4'hf, cart_tran_bank0_dir = 1;
+-    assign cart_tran_pin30 = 1'bz, cart_tran_pin30_dir = 0, cart_pin30_pwroff_reset = 0;
++    // the cartridge slot: the DS's GBA slot (nds_gbaslot); off, the pins are as the template leaves them
++    wire gs_on, gs_ad_dir, gs_ad_oe, gs_hi_dir, gs_hi_oe, gs_cs_n, gs_cs2_n, gs_rd_n, gs_wr_n;
++    wire [15:0] gs_ad;
++    wire [7:0] gs_hi;
++    assign cart_tran_bank1 = gs_hi_oe ? gs_hi : 8'bz, cart_tran_bank1_dir = gs_hi_dir;
++    assign cart_tran_bank2 = gs_ad_oe ? gs_ad[15:8] : 8'bz, cart_tran_bank2_dir = gs_ad_dir;
++    assign cart_tran_bank3 = gs_ad_oe ? gs_ad[7:0] : 8'bz, cart_tran_bank3_dir = gs_ad_dir;
++    assign cart_tran_bank0 = {!gs_on, gs_wr_n, gs_rd_n, gs_cs_n}, cart_tran_bank0_dir = 1;
++    assign cart_tran_pin30 = gs_on ? gs_cs2_n : 1'bz, cart_tran_pin30_dir = gs_on, cart_pin30_pwroff_reset = gs_on;
+     assign cart_tran_pin31 = 1'bz, cart_tran_pin31_dir = 0;
+     assign port_tran_si = 1'bz, port_tran_so = 1'bz, port_tran_sck = 1'bz, port_tran_sd = 1'bz;
+     assign port_tran_si_dir = 0, port_tran_so_dir = 0, port_tran_sck_dir = 0, port_tran_sd_dir = 0;
+@@ -660,6 +665,7 @@ module core_top #(
+                 SET_SELECT_ABXY_IDX:   set_a[SET_SELECT_ABXY_BIT +: SET_SELECT_ABXY_W] <= set_v(SET_SELECT_ABXY_W);
+                 SET_CURSOR_SPEED_IDX:  set_a[SET_CURSOR_SPEED_BIT +: SET_CURSOR_SPEED_W] <= set_v(SET_CURSOR_SPEED_W);
+                 SET_SCREEN_ROTATION_IDX: set_a[SET_SCREEN_ROTATION_BIT +: SET_SCREEN_ROTATION_W] <= set_v(SET_SCREEN_ROTATION_W);
++                SET_GBA_CARTRIDGE_IDX: set_a[SET_GBA_CARTRIDGE_BIT +: SET_GBA_CARTRIDGE_W] <= set_v(SET_GBA_CARTRIDGE_W);
+                 SET_ASPECT_RATIO_IDX:  set_a[SET_ASPECT_RATIO_BIT +: SET_ASPECT_RATIO_W] <= set_v(SET_ASPECT_RATIO_W);
+                 SET_A_IN_TOUCH_MODE_IDX: set_a[SET_A_IN_TOUCH_MODE_BIT +: SET_A_IN_TOUCH_MODE_W] <= set_v(SET_A_IN_TOUCH_MODE_W);
+                 SET_B_IN_TOUCH_MODE_IDX: set_a[SET_B_IN_TOUCH_MODE_BIT +: SET_B_IN_TOUCH_MODE_W] <= set_v(SET_B_IN_TOUCH_MODE_W);
+@@ -749,7 +755,18 @@ module core_top #(
+     wire [31:0] diag_r_val;
+     wire        diag_t_start, diag_t_stop, diag_l3d_v;
+     wire [8:0]  diag_l3d_line;
+-    nds_top #(.G3D_BW(STORE_BW & 3), .A7_ITD(A7_ITD), .A7_DW(A7_DW), .A7_HS(CPU_FAST == 0 ? A7_HS : 0), .A7_ER(CPU_FAST == 0 ? A7_ER : 0), .A7_XB(CPU_FAST == 0 ? A7_XB : 0), .A9_ITCLK(A9_ITCLK), .BOOTROM("bootrom.mif"), .RAM_MOVE(RAM_MOVE), .G3D_RING3(G3D_RING3), .A9_SOLO(A9_SOLO), .SOUND(SOUND), .SND_CAPTURE(SND_CAPTURE), .GPU3D(GPU3D), .G3D_AA(G3D_AA), .G3D_TOON(G3D_TOON), .G3D_FOG(G3D_FOG), .G3D_ATEST(G3D_ATEST), .G3D_EDGE(G3D_EDGE), .G3D_SHADOW(G3D_SHADOW), .G3D_LOWER(G3D_LOWER), .G3D_TCV2W(G3D_TCV2W), .G3D_SPO(G3D_SPO), .G3D_TXD(G3D_TXD), .G3D_PXD(G3D_PXD), .G3D_FPSKIP(G3D_FPSKIP), .G3D_TRU(G3D_TRU), .G3D_FPCLR(G3D_FPCLR), .G3D_YLIM2(G3D_YLIM2), .G3D_LLR(G3D_LLR), .G3D_RPRI(G3D_RPRI), .G3D_WYLD(G3D_WYLD), .G3D_TL(G3D_TL), .G3D_PL(G3D_PL), .G3D_TCV2(G3D_TCV2), .G3D_NXB(G3D_NXB), .G3D_VREG(G3D_VREG), .G3D_DSHARE(G3D_DSHARE), .G3D_LB2(G3D_LB2), .G3D_LOV(G3D_LOV), .G3D_EDIV4(G3D_EDIV4), .G3D_EDGE2(G3D_EDGE2), .G3D_EP2(G3D_EP2), .G3D_FDB(G3D_FDB), .G3D_PUMP(G3D_PUMP), .G3D_SWHOLD(G3D_SWHOLD), .G3D_SWPC(G3D_SWPC), .G3D_LMARK(G3D_LMARK), .G3D_SWL(G3D_SWL), .G3D_SWROUTE(G3D_SWROUTE), .G3D_LEAD(G3D_LEAD), .G3D_SL(G3D_SL), .G3D_CL(G3D_CL), .CAP_CHAIN(CAP_CHAIN), .VR_POST(VR_POST), .VR_RDB(VR_RDB), .VR_PASS(VR_PASS), .VR_WB(VR_WB), .VR_WBQ(VR_WBQ), .VR_HITB(VR_HITB), .VR_HPAIR(VR_HPAIR), .VR_CWF(VR_CWF), .VR_YIELD(VR_YIELD), .G3D_RING(RING), .A9_EVB(A9_EVB), .A9_EARLYD(A9_EARLYD), .BOOT_SRAM(BOOT_SRAM), .A9_OPT(A9_OPT), .A9_XD(A9_XD), .A9_XI(A9_XI), .A9_IWAYS(A9_IWAYS), .A7_IO(A7_IO), .DMA_UNIT(DMA_UNIT), .DMA_FILL1(DMA_FILL1), .DMA_UALL(DMA_UALL), .VR_RFIX(VR_RFIX), .DMA_RA(DMA_RA), .DMA_B8(DMA_B8), .DMA_PACE(DMA_PACE), .DMA_PACE_GX(DMA_PACE_GX), .DMA_PW(DMA_PW), .DMA_PMM(DMA_PMM), .A7_FIRST(A7_FIRST), .DMA_IOF(DMA_IOF), .GX_REL(GX_REL), .G2D_HBD(G2D_HBD), .DMA_GX(DMA_GX), .GX_GATH16(GX_GATH16), .GX_FFVTX(GX_FFVTX), .GX_TC1(GX_TC1), .GX_PAR(GX_PAR), .GX_FUSD(GX_FUSD), .GX_FUZS(GX_FUZS), .GX_FUBG(GX_FUBG), .GX_MS(GX_MS), .GX_SPLIT(GX_SPLIT), .GX_ENGM10K(GX_ENGM10K), .GX_RF_PUMP(GX_RF_PUMP), .G3D_VYSM10K(G3D_VYSM10K), .GX_SPAW(GX_SPAW), .GX_SPILL(GX_SPILL), .GX_SPLEAN(GX_SPLEAN), .ARM7_CACHE(ARM7_CACHE), .A7_IL(A7_IL), .A7_DL(A7_DL), .CPU_FAST(CPU_FAST), .WIFI(WIFI), .SYS_PUMP(SYS_PUMP), .G2D_MOSAIC(G2D_MOSAIC), .G2D_CAPTURE(G2D_CAPTURE), .OAM_SHARE(OAM_SHARE), .G2D_TEX_IDXW(G2D_TEX_IDXW), .G2D_HURRY(DL_PRI != 0 ? G2D_HURRY : 0), .G2D_CBD(G2D_CBD), .G2D_ER(G2D_ER), .G3D_RH_AT(DL_PRI != 0 && RING != 0 ? G3D_RH_AT : 0), .VR_PF(VR_PF), .VR_PFS(VR_PFS), .RB_M10K(RB_M10K), .VR_PH(VR_PH), .PO_WD(PO_WD), .G3D_DROP(G3D_DROP), .G3D_WQAW(G3D_WQAW), .G3D_URG(G3D_URG), .CAP_DB(CAP_DB), .G2D_OTEX_IDXW(G2D_OTEX_IDXW), .G2D_OPFT(G2D_OPFT), .G2D_CFL(G2D_CFL), .G2D_TXF(G2D_TXF), .A7_TPUMP(A7_TPUMP), .A7_IW(A7_IW), .A9_RF(A9_RF), .G3D_EDEPTH(G3D_EDEPTH), .G2D_WSPLIT(G2D_WSPLIT)) ds (.hurry2d(ds_hurry2d), .rg_hurry(ds_rg_hurry), .clk(clk_sys), .clk_cpu(clk_cpu), .clk_2x(clk_2x), .clk_sys_e(clk_sys_e), .rst(rst_sys), .rst_3d(rst_3d_s), .go(go),
++    // ---------------- the GBA slot ----------------
++    wire gs_req, gs_we, gs_done;
++    wire [25:0] gs_addr;
++    wire [3:0] gs_be;
++    wire [31:0] gs_wdata, gs_q;
++    nds_gbaslot gbaslot (.clk(clk_sys), .rst(rst_sys), .mode(set_b[SET_GBA_CARTRIDGE_BIT +: 2]),
++        .req(gs_req), .we(gs_we), .addr(gs_addr), .be(gs_be), .wdata(gs_wdata), .done(gs_done), .q(gs_q), .on(gs_on),
++        .ad_i({cart_tran_bank2, cart_tran_bank3}), .hi_i(cart_tran_bank1), .ad_o(gs_ad), .hi_o(gs_hi),
++        .ad_dir(gs_ad_dir), .ad_oe(gs_ad_oe), .hi_dir(gs_hi_dir), .hi_oe(gs_hi_oe),
++        .cs_n(gs_cs_n), .cs2_n(gs_cs2_n), .rd_n(gs_rd_n), .wr_n(gs_wr_n));
++
++    nds_top #(.GBA_SLOT(1), .G3D_BW(STORE_BW & 3), .A7_ITD(A7_ITD), .A7_DW(A7_DW), .A7_HS(CPU_FAST == 0 ? A7_HS : 0), .A7_ER(CPU_FAST == 0 ? A7_ER : 0), .A7_XB(CPU_FAST == 0 ? A7_XB : 0), .A9_ITCLK(A9_ITCLK), .BOOTROM("bootrom.mif"), .RAM_MOVE(RAM_MOVE), .G3D_RING3(G3D_RING3), .A9_SOLO(A9_SOLO), .SOUND(SOUND), .SND_CAPTURE(SND_CAPTURE), .GPU3D(GPU3D), .G3D_AA(G3D_AA), .G3D_TOON(G3D_TOON), .G3D_FOG(G3D_FOG), .G3D_ATEST(G3D_ATEST), .G3D_EDGE(G3D_EDGE), .G3D_SHADOW(G3D_SHADOW), .G3D_LOWER(G3D_LOWER), .G3D_TCV2W(G3D_TCV2W), .G3D_SPO(G3D_SPO), .G3D_TXD(G3D_TXD), .G3D_PXD(G3D_PXD), .G3D_FPSKIP(G3D_FPSKIP), .G3D_TRU(G3D_TRU), .G3D_FPCLR(G3D_FPCLR), .G3D_YLIM2(G3D_YLIM2), .G3D_LLR(G3D_LLR), .G3D_RPRI(G3D_RPRI), .G3D_WYLD(G3D_WYLD), .G3D_TL(G3D_TL), .G3D_PL(G3D_PL), .G3D_TCV2(G3D_TCV2), .G3D_NXB(G3D_NXB), .G3D_VREG(G3D_VREG), .G3D_DSHARE(G3D_DSHARE), .G3D_LB2(G3D_LB2), .G3D_LOV(G3D_LOV), .G3D_EDIV4(G3D_EDIV4), .G3D_EDGE2(G3D_EDGE2), .G3D_EP2(G3D_EP2), .G3D_FDB(G3D_FDB), .G3D_PUMP(G3D_PUMP), .G3D_SWHOLD(G3D_SWHOLD), .G3D_SWPC(G3D_SWPC), .G3D_LMARK(G3D_LMARK), .G3D_SWL(G3D_SWL), .G3D_SWROUTE(G3D_SWROUTE), .G3D_LEAD(G3D_LEAD), .G3D_SL(G3D_SL), .G3D_CL(G3D_CL), .CAP_CHAIN(CAP_CHAIN), .VR_POST(VR_POST), .VR_RDB(VR_RDB), .VR_PASS(VR_PASS), .VR_WB(VR_WB), .VR_WBQ(VR_WBQ), .VR_HITB(VR_HITB), .VR_HPAIR(VR_HPAIR), .VR_CWF(VR_CWF), .VR_YIELD(VR_YIELD), .G3D_RING(RING), .A9_EVB(A9_EVB), .A9_EARLYD(A9_EARLYD), .BOOT_SRAM(BOOT_SRAM), .A9_OPT(A9_OPT), .A9_XD(A9_XD), .A9_XI(A9_XI), .A9_IWAYS(A9_IWAYS), .A7_IO(A7_IO), .DMA_UNIT(DMA_UNIT), .DMA_FILL1(DMA_FILL1), .DMA_UALL(DMA_UALL), .VR_RFIX(VR_RFIX), .DMA_RA(DMA_RA), .DMA_B8(DMA_B8), .DMA_PACE(DMA_PACE), .DMA_PACE_GX(DMA_PACE_GX), .DMA_PW(DMA_PW), .DMA_PMM(DMA_PMM), .A7_FIRST(A7_FIRST), .DMA_IOF(DMA_IOF), .GX_REL(GX_REL), .G2D_HBD(G2D_HBD), .DMA_GX(DMA_GX), .GX_GATH16(GX_GATH16), .GX_FFVTX(GX_FFVTX), .GX_TC1(GX_TC1), .GX_PAR(GX_PAR), .GX_FUSD(GX_FUSD), .GX_FUZS(GX_FUZS), .GX_FUBG(GX_FUBG), .GX_MS(GX_MS), .GX_SPLIT(GX_SPLIT), .GX_ENGM10K(GX_ENGM10K), .GX_RF_PUMP(GX_RF_PUMP), .G3D_VYSM10K(G3D_VYSM10K), .GX_SPAW(GX_SPAW), .GX_SPILL(GX_SPILL), .GX_SPLEAN(GX_SPLEAN), .ARM7_CACHE(ARM7_CACHE), .A7_IL(A7_IL), .A7_DL(A7_DL), .CPU_FAST(CPU_FAST), .WIFI(WIFI), .SYS_PUMP(SYS_PUMP), .G2D_MOSAIC(G2D_MOSAIC), .G2D_CAPTURE(G2D_CAPTURE), .OAM_SHARE(OAM_SHARE), .G2D_TEX_IDXW(G2D_TEX_IDXW), .G2D_HURRY(DL_PRI != 0 ? G2D_HURRY : 0), .G2D_CBD(G2D_CBD), .G2D_ER(G2D_ER), .G3D_RH_AT(DL_PRI != 0 && RING != 0 ? G3D_RH_AT : 0), .VR_PF(VR_PF), .VR_PFS(VR_PFS), .RB_M10K(RB_M10K), .VR_PH(VR_PH), .PO_WD(PO_WD), .G3D_DROP(G3D_DROP), .G3D_WQAW(G3D_WQAW), .G3D_URG(G3D_URG), .CAP_DB(CAP_DB), .G2D_OTEX_IDXW(G2D_OTEX_IDXW), .G2D_OPFT(G2D_OPFT), .G2D_CFL(G2D_CFL), .G2D_TXF(G2D_TXF), .A7_TPUMP(A7_TPUMP), .A7_IW(A7_IW), .A9_RF(A9_RF), .G3D_EDEPTH(G3D_EDEPTH), .G2D_WSPLIT(G2D_WSPLIT)) ds (.gs_req(gs_req), .gs_we(gs_we), .gs_addr(gs_addr), .gs_be(gs_be), .gs_wdata(gs_wdata), .gs_done(gs_done), .gs_q(gs_q), .hurry2d(ds_hurry2d), .rg_hurry(ds_rg_hurry), .clk(clk_sys), .clk_cpu(clk_cpu), .clk_2x(clk_2x), .clk_sys_e(clk_sys_e), .rst(rst_sys), .rst_3d(rst_3d_s), .go(go),
+         .cw_valid(cw_valid), .cw_addr(cw_addr), .cw_data(cw_data), .cw_he(cw_he), .cw_ack(cw_ack), .rg_wlast(ds_rg_wlast), .rg_wreq(ds_rg_wreq), .rg_waddr(ds_rg_waddr), .rg_wdata(ds_rg_wdata), .rg_wack(rg_wack),
+         .rg_rreq(ds_rg_rreq), .rg_raddr(ds_rg_raddr), .rg_rack(rg_rack), .rg_rvalid(rg_rvalid), .rg_rdata(rg_rdata), .rg_wdrained(bw_empty), .rg_wfill(bw_fill), .rg_wpcnt(bw_pcnt), .rom_size(rom_size_b), .mem_dirty(MEM_DIRTY != 0),
+         .wx_req(), .wx_we(), .wx_be(), .wx_addr(), .wx_wdata(), .wx_ack(1'b0), .wx_rdata(32'd0), .wx_irq(1'b0), .wx_power(), .wx_rtl_ack(), .wx_rtl_rdata(), .wx_rtl_irq(),
+diff --git a/rtl/pocket/nds_combine.sv b/rtl/pocket/nds_combine.sv
+new file mode 100644
+index 0000000..e9a6161
+--- /dev/null
++++ b/rtl/pocket/nds_combine.sv
+@@ -0,0 +1,55 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// The combined layout (nds_video layout 3): which touch-screen panel Pokemon Platinum's battle has up, told from a
++// few pixels of the finished picture, (nds_combine_map.sv: where each shown pixel is cut from). The panels' colours and places were
++// first measured by FullDex (https://github.com/mamesj/fulldex, GPLv3, frontend/main.cpp gen4BattleInput).
++// Reference model: sim/pocket/combine/model.py (sim/pocket/combine/run.sh compares every pixel).
++`default_nettype none
++module nds_combine (
++    input wire clk, reset, en,
++    input wire frame_end,                   // both screens are drawn
++    input wire px_valid, bot_px,
++    input wire [7:0] px_line, px_x,
++    input wire [17:0] px_rgb,               // {b, g, r}
++    output reg [1:0] mode = 0,              // 0 top screen, 1 commands, 2 moves, 3 a touch-screen page (Bag, party)
++    output wire cmd,                        // the commands are up (mode 1)
++    output reg fight_sel = 0                // FIGHT is the chosen one
++);
++    wire [5:0] r = px_rgb[5:0], g = px_rgb[11:6], b = px_rgb[17:12];
++    wire red    = r >= 6'd46 && g < 6'd30 && b < 6'd30;
++    wire blue   = b >= 6'd38 && r < 6'd28 && g >= 6'd23 && g < 6'd50;
++    wire orange = r >= 6'd46 && g >= 6'd28 && g < 6'd50 && b < 6'd28;
++    wire white  = r >= 6'd59 && g >= 6'd59 && b >= 6'd59;
++    wire [6:0] rg = {1'b0, r} - {1'b0, g} + 7'd2, rb = {1'b0, r} - {1'b0, b} + 7'd2;
++    wire grey   = r >= 6'd23 && r < 6'd50 && rg < 7'd5 && rb < 7'd5;
++    reg s_red = 0, s_or = 0, s_b0 = 0, s_b1 = 0, s_b2 = 0, s_sel = 0, s_g0 = 0, s_g1 = 0, s_w = 0;
++    reg [6:0] hold = 0;                     // frames after a panel or page in which a page may open
++    always @(posedge clk) if (px_valid) begin
++        if (bot_px) case ({px_line, px_x})
++            {8'd27, 8'd2}:    s_sel <= red;
++            {8'd60, 8'd128}:  s_red <= red;
++            {8'd160, 8'd40}:  s_or <= orange;
++            {8'd166, 8'd40}:  s_b0 <= blue;
++            {8'd166, 8'd128}: s_b1 <= blue;
++            {8'd166, 8'd216}: s_b2 <= blue;
++            default: ;
++        endcase
++        else case ({px_line, px_x})
++            {8'd184, 8'd120}: s_g0 <= grey;
++            {8'd184, 8'd200}: begin s_g1 <= grey; s_w <= white; end
++            default: ;
++        endcase
++    end
++    wire is_cmd = s_red && s_or && s_b1, is_mov = s_b0 && s_b1 && s_b2;
++    wire is_page = (hold != 0 && s_g0 && s_g1) || (mode == 2'd3 && !s_w);
++    assign cmd = mode == 2'd1;
++    always @(posedge clk)
++        if (reset || !en) begin mode <= 0; hold <= 0; fight_sel <= 0; end
++        else if (frame_end) begin
++            fight_sel <= is_cmd && s_sel;
++            mode <= is_cmd ? 2'd1 : is_mov ? 2'd2 : is_page ? 2'd3 : 2'd0;
++            if (is_cmd || is_mov || is_page) hold <= 7'd120;
++            else if (hold != 0) hold <= hold - 1'b1;
++        end
++endmodule
++
++`default_nettype wire
+diff --git a/rtl/pocket/nds_combine_map.sv b/rtl/pocket/nds_combine_map.sv
+new file mode 100644
+index 0000000..a2e3604
+--- /dev/null
++++ b/rtl/pocket/nds_combine_map.sv
+@@ -0,0 +1,352 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// Generated by sim/pocket/combine/gen_map.py from model.py; do not edit.
++// Line k of the combined picture's lower part, segment seg (commands: 0 FIGHT, 1 BAG and POKeMON, 2 RUN; moves: 0):
++// the bottom-screen row to read, and for each of its 128 words (two pixels) whether it shows and where.
++`default_nettype none
++module nds_combine_map (
++    input wire moves,
++    input wire [6:0] k,
++    input wire [1:0] seg,
++    input wire [6:0] word,
++    output reg [7:0] row,
++    output reg [6:0] dst,
++    output reg we
++);
++    always @* case ({moves, seg, k})
++        {1'b0, 2'd0, 7'd0}: row = 8'd34;
++        {1'b0, 2'd0, 7'd1}: row = 8'd35;
++        {1'b0, 2'd0, 7'd2}: row = 8'd36;
++        {1'b0, 2'd0, 7'd3}: row = 8'd37;
++        {1'b0, 2'd0, 7'd4}: row = 8'd38;
++        {1'b0, 2'd0, 7'd5}: row = 8'd39;
++        {1'b0, 2'd0, 7'd6}: row = 8'd40;
++        {1'b0, 2'd0, 7'd7}: row = 8'd41;
++        {1'b0, 2'd0, 7'd8}: row = 8'd42;
++        {1'b0, 2'd0, 7'd9}: row = 8'd43;
++        {1'b0, 2'd0, 7'd10}: row = 8'd70;
++        {1'b0, 2'd0, 7'd11}: row = 8'd71;
++        {1'b0, 2'd0, 7'd12}: row = 8'd72;
++        {1'b0, 2'd0, 7'd13}: row = 8'd73;
++        {1'b0, 2'd0, 7'd14}: row = 8'd74;
++        {1'b0, 2'd0, 7'd15}: row = 8'd75;
++        {1'b0, 2'd0, 7'd16}: row = 8'd76;
++        {1'b0, 2'd0, 7'd17}: row = 8'd77;
++        {1'b0, 2'd0, 7'd18}: row = 8'd78;
++        {1'b0, 2'd0, 7'd19}: row = 8'd79;
++        {1'b0, 2'd0, 7'd20}: row = 8'd80;
++        {1'b0, 2'd0, 7'd21}: row = 8'd81;
++        {1'b0, 2'd0, 7'd22}: row = 8'd82;
++        {1'b0, 2'd0, 7'd23}: row = 8'd83;
++        {1'b0, 2'd0, 7'd24}: row = 8'd84;
++        {1'b0, 2'd0, 7'd25}: row = 8'd85;
++        {1'b0, 2'd0, 7'd26}: row = 8'd86;
++        {1'b0, 2'd0, 7'd27}: row = 8'd87;
++        {1'b0, 2'd0, 7'd28}: row = 8'd88;
++        {1'b0, 2'd0, 7'd29}: row = 8'd89;
++        {1'b0, 2'd0, 7'd30}: row = 8'd90;
++        {1'b0, 2'd0, 7'd31}: row = 8'd91;
++        {1'b0, 2'd0, 7'd32}: row = 8'd121;
++        {1'b0, 2'd0, 7'd33}: row = 8'd122;
++        {1'b0, 2'd0, 7'd34}: row = 8'd123;
++        {1'b0, 2'd0, 7'd35}: row = 8'd124;
++        {1'b0, 2'd0, 7'd36}: row = 8'd125;
++        {1'b0, 2'd0, 7'd37}: row = 8'd126;
++        {1'b0, 2'd1, 7'd0}: row = 8'd145;
++        {1'b0, 2'd1, 7'd1}: row = 8'd146;
++        {1'b0, 2'd1, 7'd2}: row = 8'd147;
++        {1'b0, 2'd1, 7'd3}: row = 8'd148;
++        {1'b0, 2'd1, 7'd4}: row = 8'd149;
++        {1'b0, 2'd1, 7'd5}: row = 8'd150;
++        {1'b0, 2'd1, 7'd6}: row = 8'd151;
++        {1'b0, 2'd1, 7'd7}: row = 8'd152;
++        {1'b0, 2'd1, 7'd8}: row = 8'd153;
++        {1'b0, 2'd1, 7'd9}: row = 8'd154;
++        {1'b0, 2'd1, 7'd10}: row = 8'd155;
++        {1'b0, 2'd1, 7'd11}: row = 8'd163;
++        {1'b0, 2'd1, 7'd12}: row = 8'd164;
++        {1'b0, 2'd1, 7'd13}: row = 8'd165;
++        {1'b0, 2'd1, 7'd14}: row = 8'd166;
++        {1'b0, 2'd1, 7'd15}: row = 8'd167;
++        {1'b0, 2'd1, 7'd16}: row = 8'd168;
++        {1'b0, 2'd1, 7'd17}: row = 8'd169;
++        {1'b0, 2'd1, 7'd18}: row = 8'd170;
++        {1'b0, 2'd1, 7'd19}: row = 8'd171;
++        {1'b0, 2'd1, 7'd20}: row = 8'd172;
++        {1'b0, 2'd1, 7'd21}: row = 8'd173;
++        {1'b0, 2'd1, 7'd22}: row = 8'd174;
++        {1'b0, 2'd1, 7'd23}: row = 8'd175;
++        {1'b0, 2'd1, 7'd24}: row = 8'd176;
++        {1'b0, 2'd1, 7'd25}: row = 8'd179;
++        {1'b0, 2'd1, 7'd26}: row = 8'd180;
++        {1'b0, 2'd1, 7'd27}: row = 8'd181;
++        {1'b0, 2'd1, 7'd28}: row = 8'd182;
++        {1'b0, 2'd1, 7'd29}: row = 8'd183;
++        {1'b0, 2'd1, 7'd30}: row = 8'd184;
++        {1'b0, 2'd1, 7'd31}: row = 8'd185;
++        {1'b0, 2'd1, 7'd32}: row = 8'd186;
++        {1'b0, 2'd1, 7'd33}: row = 8'd187;
++        {1'b0, 2'd1, 7'd34}: row = 8'd188;
++        {1'b0, 2'd1, 7'd35}: row = 8'd189;
++        {1'b0, 2'd1, 7'd36}: row = 8'd190;
++        {1'b0, 2'd1, 7'd37}: row = 8'd191;
++        {1'b0, 2'd2, 7'd0}: row = 8'd152;
++        {1'b0, 2'd2, 7'd1}: row = 8'd153;
++        {1'b0, 2'd2, 7'd2}: row = 8'd154;
++        {1'b0, 2'd2, 7'd3}: row = 8'd155;
++        {1'b0, 2'd2, 7'd4}: row = 8'd156;
++        {1'b0, 2'd2, 7'd5}: row = 8'd157;
++        {1'b0, 2'd2, 7'd6}: row = 8'd158;
++        {1'b0, 2'd2, 7'd7}: row = 8'd159;
++        {1'b0, 2'd2, 7'd8}: row = 8'd160;
++        {1'b0, 2'd2, 7'd9}: row = 8'd161;
++        {1'b0, 2'd2, 7'd10}: row = 8'd162;
++        {1'b0, 2'd2, 7'd11}: row = 8'd163;
++        {1'b0, 2'd2, 7'd12}: row = 8'd164;
++        {1'b0, 2'd2, 7'd13}: row = 8'd165;
++        {1'b0, 2'd2, 7'd14}: row = 8'd166;
++        {1'b0, 2'd2, 7'd15}: row = 8'd170;
++        {1'b0, 2'd2, 7'd16}: row = 8'd171;
++        {1'b0, 2'd2, 7'd17}: row = 8'd172;
++        {1'b0, 2'd2, 7'd18}: row = 8'd173;
++        {1'b0, 2'd2, 7'd19}: row = 8'd174;
++        {1'b0, 2'd2, 7'd20}: row = 8'd175;
++        {1'b0, 2'd2, 7'd21}: row = 8'd176;
++        {1'b0, 2'd2, 7'd22}: row = 8'd177;
++        {1'b0, 2'd2, 7'd23}: row = 8'd178;
++        {1'b0, 2'd2, 7'd24}: row = 8'd179;
++        {1'b0, 2'd2, 7'd25}: row = 8'd180;
++        {1'b0, 2'd2, 7'd26}: row = 8'd181;
++        {1'b0, 2'd2, 7'd27}: row = 8'd182;
++        {1'b0, 2'd2, 7'd28}: row = 8'd183;
++        {1'b0, 2'd2, 7'd29}: row = 8'd184;
++        {1'b0, 2'd2, 7'd30}: row = 8'd184;
++        {1'b0, 2'd2, 7'd31}: row = 8'd185;
++        {1'b0, 2'd2, 7'd32}: row = 8'd186;
++        {1'b0, 2'd2, 7'd33}: row = 8'd187;
++        {1'b0, 2'd2, 7'd34}: row = 8'd188;
++        {1'b0, 2'd2, 7'd35}: row = 8'd189;
++        {1'b0, 2'd2, 7'd36}: row = 8'd190;
++        {1'b0, 2'd2, 7'd37}: row = 8'd191;
++        {1'b1, 2'd0, 7'd0}: row = 8'd25;
++        {1'b1, 2'd0, 7'd1}: row = 8'd26;
++        {1'b1, 2'd0, 7'd2}: row = 8'd27;
++        {1'b1, 2'd0, 7'd3}: row = 8'd28;
++        {1'b1, 2'd0, 7'd4}: row = 8'd29;
++        {1'b1, 2'd0, 7'd5}: row = 8'd30;
++        {1'b1, 2'd0, 7'd6}: row = 8'd31;
++        {1'b1, 2'd0, 7'd7}: row = 8'd32;
++        {1'b1, 2'd0, 7'd8}: row = 8'd40;
++        {1'b1, 2'd0, 7'd9}: row = 8'd41;
++        {1'b1, 2'd0, 7'd10}: row = 8'd42;
++        {1'b1, 2'd0, 7'd11}: row = 8'd43;
++        {1'b1, 2'd0, 7'd12}: row = 8'd44;
++        {1'b1, 2'd0, 7'd13}: row = 8'd45;
++        {1'b1, 2'd0, 7'd14}: row = 8'd46;
++        {1'b1, 2'd0, 7'd15}: row = 8'd47;
++        {1'b1, 2'd0, 7'd16}: row = 8'd48;
++        {1'b1, 2'd0, 7'd17}: row = 8'd49;
++        {1'b1, 2'd0, 7'd18}: row = 8'd50;
++        {1'b1, 2'd0, 7'd19}: row = 8'd51;
++        {1'b1, 2'd0, 7'd20}: row = 8'd52;
++        {1'b1, 2'd0, 7'd21}: row = 8'd53;
++        {1'b1, 2'd0, 7'd22}: row = 8'd54;
++        {1'b1, 2'd0, 7'd23}: row = 8'd55;
++        {1'b1, 2'd0, 7'd24}: row = 8'd56;
++        {1'b1, 2'd0, 7'd25}: row = 8'd57;
++        {1'b1, 2'd0, 7'd26}: row = 8'd58;
++        {1'b1, 2'd0, 7'd27}: row = 8'd59;
++        {1'b1, 2'd0, 7'd28}: row = 8'd60;
++        {1'b1, 2'd0, 7'd29}: row = 8'd61;
++        {1'b1, 2'd0, 7'd30}: row = 8'd62;
++        {1'b1, 2'd0, 7'd31}: row = 8'd63;
++        {1'b1, 2'd0, 7'd32}: row = 8'd64;
++        {1'b1, 2'd0, 7'd33}: row = 8'd65;
++        {1'b1, 2'd0, 7'd34}: row = 8'd66;
++        {1'b1, 2'd0, 7'd35}: row = 8'd67;
++        {1'b1, 2'd0, 7'd36}: row = 8'd72;
++        {1'b1, 2'd0, 7'd37}: row = 8'd73;
++        {1'b1, 2'd0, 7'd38}: row = 8'd74;
++        {1'b1, 2'd0, 7'd39}: row = 8'd75;
++        {1'b1, 2'd0, 7'd40}: row = 8'd76;
++        {1'b1, 2'd0, 7'd41}: row = 8'd77;
++        {1'b1, 2'd0, 7'd42}: row = 8'd78;
++        {1'b1, 2'd0, 7'd43}: row = 8'd89;
++        {1'b1, 2'd0, 7'd44}: row = 8'd90;
++        {1'b1, 2'd0, 7'd45}: row = 8'd91;
++        {1'b1, 2'd0, 7'd46}: row = 8'd92;
++        {1'b1, 2'd0, 7'd47}: row = 8'd93;
++        {1'b1, 2'd0, 7'd48}: row = 8'd94;
++        {1'b1, 2'd0, 7'd49}: row = 8'd95;
++        {1'b1, 2'd0, 7'd50}: row = 8'd96;
++        {1'b1, 2'd0, 7'd51}: row = 8'd104;
++        {1'b1, 2'd0, 7'd52}: row = 8'd105;
++        {1'b1, 2'd0, 7'd53}: row = 8'd106;
++        {1'b1, 2'd0, 7'd54}: row = 8'd107;
++        {1'b1, 2'd0, 7'd55}: row = 8'd108;
++        {1'b1, 2'd0, 7'd56}: row = 8'd109;
++        {1'b1, 2'd0, 7'd57}: row = 8'd110;
++        {1'b1, 2'd0, 7'd58}: row = 8'd111;
++        {1'b1, 2'd0, 7'd59}: row = 8'd112;
++        {1'b1, 2'd0, 7'd60}: row = 8'd113;
++        {1'b1, 2'd0, 7'd61}: row = 8'd114;
++        {1'b1, 2'd0, 7'd62}: row = 8'd115;
++        {1'b1, 2'd0, 7'd63}: row = 8'd116;
++        {1'b1, 2'd0, 7'd64}: row = 8'd117;
++        {1'b1, 2'd0, 7'd65}: row = 8'd118;
++        {1'b1, 2'd0, 7'd66}: row = 8'd119;
++        {1'b1, 2'd0, 7'd67}: row = 8'd120;
++        {1'b1, 2'd0, 7'd68}: row = 8'd121;
++        {1'b1, 2'd0, 7'd69}: row = 8'd122;
++        {1'b1, 2'd0, 7'd70}: row = 8'd123;
++        {1'b1, 2'd0, 7'd71}: row = 8'd124;
++        {1'b1, 2'd0, 7'd72}: row = 8'd125;
++        {1'b1, 2'd0, 7'd73}: row = 8'd126;
++        {1'b1, 2'd0, 7'd74}: row = 8'd127;
++        {1'b1, 2'd0, 7'd75}: row = 8'd128;
++        {1'b1, 2'd0, 7'd76}: row = 8'd129;
++        {1'b1, 2'd0, 7'd77}: row = 8'd130;
++        {1'b1, 2'd0, 7'd78}: row = 8'd131;
++        {1'b1, 2'd0, 7'd79}: row = 8'd136;
++        {1'b1, 2'd0, 7'd80}: row = 8'd137;
++        {1'b1, 2'd0, 7'd81}: row = 8'd138;
++        {1'b1, 2'd0, 7'd82}: row = 8'd139;
++        {1'b1, 2'd0, 7'd83}: row = 8'd140;
++        {1'b1, 2'd0, 7'd84}: row = 8'd141;
++        {1'b1, 2'd0, 7'd85}: row = 8'd142;
++        default: row = 8'bx;
++    endcase
++    reg [7:0] d;
++    always @* case ({seg, word})
++        {2'd0, 7'd11}: d = 8'd128;
++        {2'd0, 7'd12}: d = 8'd129;
++        {2'd0, 7'd13}: d = 8'd130;
++        {2'd0, 7'd42}: d = 8'd131;
++        {2'd0, 7'd43}: d = 8'd132;
++        {2'd0, 7'd44}: d = 8'd133;
++        {2'd0, 7'd45}: d = 8'd134;
++        {2'd0, 7'd46}: d = 8'd135;
++        {2'd0, 7'd47}: d = 8'd136;
++        {2'd0, 7'd48}: d = 8'd137;
++        {2'd0, 7'd49}: d = 8'd138;
++        {2'd0, 7'd50}: d = 8'd139;
++        {2'd0, 7'd51}: d = 8'd140;
++        {2'd0, 7'd52}: d = 8'd141;
++        {2'd0, 7'd53}: d = 8'd142;
++        {2'd0, 7'd54}: d = 8'd143;
++        {2'd0, 7'd55}: d = 8'd144;
++        {2'd0, 7'd56}: d = 8'd145;
++        {2'd0, 7'd57}: d = 8'd146;
++        {2'd0, 7'd58}: d = 8'd147;
++        {2'd0, 7'd59}: d = 8'd148;
++        {2'd0, 7'd60}: d = 8'd149;
++        {2'd0, 7'd61}: d = 8'd150;
++        {2'd0, 7'd62}: d = 8'd151;
++        {2'd0, 7'd63}: d = 8'd152;
++        {2'd0, 7'd64}: d = 8'd153;
++        {2'd0, 7'd65}: d = 8'd154;
++        {2'd0, 7'd66}: d = 8'd155;
++        {2'd0, 7'd67}: d = 8'd156;
++        {2'd0, 7'd68}: d = 8'd157;
++        {2'd0, 7'd69}: d = 8'd158;
++        {2'd0, 7'd70}: d = 8'd159;
++        {2'd0, 7'd71}: d = 8'd160;
++        {2'd0, 7'd72}: d = 8'd161;
++        {2'd0, 7'd73}: d = 8'd162;
++        {2'd0, 7'd115}: d = 8'd163;
++        {2'd0, 7'd116}: d = 8'd164;
++        {2'd0, 7'd117}: d = 8'd165;
++        {2'd1, 7'd0}: d = 8'd166;
++        {2'd1, 7'd1}: d = 8'd167;
++        {2'd1, 7'd2}: d = 8'd168;
++        {2'd1, 7'd3}: d = 8'd169;
++        {2'd1, 7'd4}: d = 8'd170;
++        {2'd1, 7'd5}: d = 8'd171;
++        {2'd1, 7'd13}: d = 8'd172;
++        {2'd1, 7'd14}: d = 8'd173;
++        {2'd1, 7'd15}: d = 8'd174;
++        {2'd1, 7'd16}: d = 8'd175;
++        {2'd1, 7'd17}: d = 8'd176;
++        {2'd1, 7'd18}: d = 8'd177;
++        {2'd1, 7'd19}: d = 8'd178;
++        {2'd1, 7'd20}: d = 8'd179;
++        {2'd1, 7'd21}: d = 8'd180;
++        {2'd1, 7'd22}: d = 8'd181;
++        {2'd1, 7'd23}: d = 8'd182;
++        {2'd1, 7'd24}: d = 8'd183;
++        {2'd1, 7'd25}: d = 8'd184;
++        {2'd1, 7'd26}: d = 8'd185;
++        {2'd1, 7'd27}: d = 8'd186;
++        {2'd1, 7'd33}: d = 8'd187;
++        {2'd1, 7'd34}: d = 8'd188;
++        {2'd1, 7'd35}: d = 8'd189;
++        {2'd1, 7'd36}: d = 8'd190;
++        {2'd1, 7'd37}: d = 8'd191;
++        {2'd1, 7'd38}: d = 8'd192;
++        {2'd1, 7'd39}: d = 8'd193;
++        {2'd1, 7'd88}: d = 8'd221;
++        {2'd1, 7'd89}: d = 8'd222;
++        {2'd1, 7'd90}: d = 8'd223;
++        {2'd1, 7'd91}: d = 8'd224;
++        {2'd1, 7'd95}: d = 8'd225;
++        {2'd1, 7'd96}: d = 8'd226;
++        {2'd1, 7'd97}: d = 8'd227;
++        {2'd1, 7'd98}: d = 8'd228;
++        {2'd1, 7'd99}: d = 8'd229;
++        {2'd1, 7'd100}: d = 8'd230;
++        {2'd1, 7'd101}: d = 8'd231;
++        {2'd1, 7'd102}: d = 8'd232;
++        {2'd1, 7'd103}: d = 8'd233;
++        {2'd1, 7'd104}: d = 8'd234;
++        {2'd1, 7'd105}: d = 8'd235;
++        {2'd1, 7'd106}: d = 8'd236;
++        {2'd1, 7'd107}: d = 8'd237;
++        {2'd1, 7'd108}: d = 8'd238;
++        {2'd1, 7'd109}: d = 8'd239;
++        {2'd1, 7'd110}: d = 8'd240;
++        {2'd1, 7'd111}: d = 8'd241;
++        {2'd1, 7'd112}: d = 8'd242;
++        {2'd1, 7'd113}: d = 8'd243;
++        {2'd1, 7'd114}: d = 8'd244;
++        {2'd1, 7'd115}: d = 8'd245;
++        {2'd1, 7'd116}: d = 8'd246;
++        {2'd1, 7'd117}: d = 8'd247;
++        {2'd1, 7'd118}: d = 8'd248;
++        {2'd1, 7'd119}: d = 8'd249;
++        {2'd1, 7'd120}: d = 8'd250;
++        {2'd1, 7'd121}: d = 8'd251;
++        {2'd1, 7'd123}: d = 8'd252;
++        {2'd1, 7'd124}: d = 8'd253;
++        {2'd1, 7'd125}: d = 8'd254;
++        {2'd1, 7'd126}: d = 8'd255;
++        {2'd2, 7'd44}: d = 8'd194;
++        {2'd2, 7'd45}: d = 8'd195;
++        {2'd2, 7'd46}: d = 8'd196;
++        {2'd2, 7'd47}: d = 8'd197;
++        {2'd2, 7'd48}: d = 8'd198;
++        {2'd2, 7'd49}: d = 8'd199;
++        {2'd2, 7'd57}: d = 8'd200;
++        {2'd2, 7'd58}: d = 8'd201;
++        {2'd2, 7'd59}: d = 8'd202;
++        {2'd2, 7'd60}: d = 8'd203;
++        {2'd2, 7'd61}: d = 8'd204;
++        {2'd2, 7'd62}: d = 8'd205;
++        {2'd2, 7'd63}: d = 8'd206;
++        {2'd2, 7'd64}: d = 8'd207;
++        {2'd2, 7'd65}: d = 8'd208;
++        {2'd2, 7'd66}: d = 8'd209;
++        {2'd2, 7'd67}: d = 8'd210;
++        {2'd2, 7'd68}: d = 8'd211;
++        {2'd2, 7'd69}: d = 8'd212;
++        {2'd2, 7'd70}: d = 8'd213;
++        {2'd2, 7'd71}: d = 8'd214;
++        {2'd2, 7'd78}: d = 8'd215;
++        {2'd2, 7'd79}: d = 8'd216;
++        {2'd2, 7'd80}: d = 8'd217;
++        {2'd2, 7'd81}: d = 8'd218;
++        {2'd2, 7'd82}: d = 8'd219;
++        {2'd2, 7'd83}: d = 8'd220;
++        default: d = 8'b0xxxxxxx;
++    endcase
++    always @* begin we = moves || d[7]; dst = moves ? word : d[6:0]; end
++endmodule
++`default_nettype wire
+diff --git a/rtl/pocket/nds_controls.sv b/rtl/pocket/nds_controls.sv
+index e9167b5..8602ea1 100644
+--- a/rtl/pocket/nds_controls.sv
++++ b/rtl/pocket/nds_controls.sv
+@@ -84,7 +84,7 @@ module nds_controls #(
+     input wire [1:0] rotation,              // Screen Rotation: 0 off, 1 left, 2 right
+     input wire [1:0] layout_set,            // Screen Layout
+     input wire set_new,                     // pulse: the settings above changed
+-    output reg [1:0] layout = 0,            // 0 stacked, 1 top only, 2 bottom only
++    output reg [1:0] layout = 0,            // 0 stacked, 1 top only, 2 bottom only, 3 combined
+     output wire touch,                      // touch mode, in effect (not in top only)
+     output wire cursor,                     // draw the cursor
+     output wire pen,
+@@ -145,9 +145,9 @@ module nds_controls #(
+             layout <= 0; layout_q <= 0; touch_on <= 0;
+         end else begin
+             if (set_new) layout_q <= layout_set;
+-            if (set_new && layout_set != layout_q) layout <= layout_set == 2'd3 ? 2'd0 : layout_set;
+-            else if ((c_next && !combo_d[1]) || l3_up) layout <= layout == 2'd2 ? 2'd0 : layout + 1'b1;
+-            else if (c_prev && !combo_d[2]) layout <= layout == 2'd0 ? 2'd2 : layout - 1'b1;
++            if (set_new && layout_set != layout_q) layout <= layout_set;
++            else if ((c_next && !combo_d[1]) || l3_up) layout <= layout + 1'b1;
++            else if (c_prev && !combo_d[2]) layout <= layout - 1'b1;
+             if (c_touch && !combo_d[0]) touch_on <= !touch_on;
+         end
+     end
+diff --git a/rtl/pocket/nds_controls_fw.sv b/rtl/pocket/nds_controls_fw.sv
+index d5eb13e..799c64a 100644
+--- a/rtl/pocket/nds_controls_fw.sv
++++ b/rtl/pocket/nds_controls_fw.sv
+@@ -69,9 +69,9 @@ module nds_controls_fw (
+         if (x_we && x_addr == 4'd1) begin cur_y <= x_wdata[15:8]; cur_x <= x_wdata[7:0]; end
+         cmb_d <= {c_prev, c_next, c_touch};
+         if (set_new) layout_q <= layout_set;
+-        if (set_new && layout_set != layout_q) layout <= layout_set == 2'd3 ? 2'd0 : layout_set;
+-        else if (c_next && !cmb_d[1]) layout <= layout == 2'd2 ? 2'd0 : layout + 1'b1;
+-        else if (c_prev && !cmb_d[2]) layout <= layout == 2'd0 ? 2'd2 : layout - 1'b1;
++        if (set_new && layout_set != layout_q) layout <= layout_set;
++        else if (c_next && !cmb_d[1]) layout <= layout + 1'b1;
++        else if (c_prev && !cmb_d[2]) layout <= layout - 1'b1;
+         if (c_touch && !cmb_d[0]) begin
+             touch_on <= !touch_on;
+             if (!touch_on) touch_started <= 1;
+diff --git a/rtl/pocket/nds_gbaslot.sv b/rtl/pocket/nds_gbaslot.sv
+new file mode 100644
+index 0000000..0f75419
+--- /dev/null
++++ b/rtl/pocket/nds_gbaslot.sv
+@@ -0,0 +1,123 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// The DS's GBA slot (Slot 2): a real GBA cartridge in the Pocket's cartridge slot. The fabric hands over an access to
++// 0x08000000-0x0AFFFFFF and waits for done; Pokemon Platinum, Diamond, Pearl, HeartGold and SoulSilver read the
++// cartridge's header and ROM (dual-slot wild Pokemon) and read and write its save chip (migration to the Pal Park).
++//
++// Pins (the Pocket's cartridge port, as openfpga GBA cores use it):
++//   bank2, bank3   AD15-AD8, AD7-AD0: the address, then a ROM halfword; on the save bus the address all through
++//   bank1          A23-A16 for ROM; the data byte on the save bus
++//   bank0 [7:4]    PHI (held low), /WR, /RD, /CS (ROM)
++//   pin30          /CS2 (save chip); cart_pin30_pwroff_reset releases the clamp that holds it low
++// One beat is six steps of 8 clk (119 ns at 67 MHz): address; /CS low (the cartridge takes the address); the bus turned
++// round; strobe low for two (238 ns, a GBA's slowest first access is 4 + 1 cycles of 60 ns); strobe high, then /CS.
++// Both address and data banks are released before /RD goes low, so the FPGA and a cartridge (a Game Boy's too, left in
++// by mistake) never drive a pin together. A bank's translator turns outward a clock before the FPGA drives and inward a
++// clock after it stops.
++//
++// mode: 0 off, the pins as the core has always left them and all ones read, an empty slot; 1 the save can't change;
++// 2 writes to the save chip too. Writes go only to the save bus, and only once the header's fixed byte (0x96 at 0xB2)
++// was read from this cartridge. ROM-bus writes (the clock's and rumble's GPIO) are dropped.
++// Mode 1 still passes the flash commands that only ask: the DS games identify the save chip by writing 5555 <- AA,
++// 2AAA <- 55, 5555 <- 90 and take the slot for empty when no ID comes back, dual-slot wild Pokemon included. ID (90),
++// reset (F0) and bank (B0, then 0 or 1 to 0) pass; program (A0), erase (80) and every other write are dropped, and
++// without those two a flash chip's contents can't change. The same bytes would land in a save RAM, so mode 1 passes
++// them only to game codes AX and BP (Ruby, Sapphire; FireRed, LeafGreen, Emerald), which have flash.
++//
++// The ARM9's reads come as whole words (arm9_mem asks for the word and picks the bytes), so a word read on the 8-bit
++// save bus is four bytes, each from its own address. Flash status polling sees extra reads; they change nothing.
++`default_nettype none
++module nds_gbaslot (
++    input  wire         clk, rst,
++    input  wire  [1:0]  mode,
++    input  wire         req,                // held until done
++    input  wire         we,
++    input  wire  [25:0] addr,               // bit 25: the save bus (0x0Axxxxxx)
++    input  wire  [3:0]  be,
++    input  wire  [31:0] wdata,
++    output logic        done,               // with q, until req falls
++    output logic [31:0] q,
++    output logic        on,
++    input  wire  [15:0] ad_i,
++    input  wire  [7:0]  hi_i,
++    output logic [15:0] ad_o,
++    output logic [7:0]  hi_o,
++    output wire         ad_dir, ad_oe, hi_dir, hi_oe,
++    output logic        cs_n, cs2_n, rd_n, wr_n
++);
++    logic        busy, trust, flash, ad_d, ad_dd, hi_d, hi_dd, r_req;
++    logic [2:0]  t, step;
++    logic [1:0]  lane;
++    logic [15:0] ad1, ad2;
++    logic [7:0]  hi1, hi2;
++    assign ad_dir = ad_d || ad_dd; assign ad_oe = ad_d && ad_dd;
++    assign hi_dir = hi_d || hi_dd; assign hi_oe = hi_d && hi_dd;
++    wire save = addr[25];
++    // the beats: ROM halfwords (lanes 0, 2), save bytes (lanes 0-3)
++    wire [3:0] lanes = save ? be : {1'b0, |be[3:2], 1'b0, |be[1:0]};
++    wire [1:0] first = lanes[0] ? 2'd0 : lanes[1] ? 2'd1 : lanes[2] ? 2'd2 : 2'd3;
++    wire [3:0] rest  = lanes & (4'b1110 << lane);
++    wire [1:0] next  = rest[1] ? 2'd1 : rest[2] ? 2'd2 : 2'd3;
++    wire       hdr   = !save && addr[24:2] == 23'h2C && lane[1];       // 0x080000B2
++    wire       code  = !save && addr[24:2] == 23'h2B && !lane[1];      // 0x080000AC
++    wire [7:0] wb    = wdata[first*8 +: 8];
++    wire [15:0] wa   = {addr[15:2], first};
++    wire       asks  = wa == 16'h5555 && (wb == 8'hAA || wb == 8'h90 || wb == 8'hF0 || wb == 8'hB0)
++                    || wa == 16'h2AAA && wb == 8'h55 || wa == 16'h0000 && wb[7:1] == 7'd0;
++    wire [3:0] rest0 = lanes & (4'b1110 << first);                      // a command is one byte
++    wire       may   = save && trust && (mode[1] || flash && asks && rest0 == 4'd0);
++    initial begin
++        flash = 0; busy = 0; done = 0; on = 0; trust = 0; ad_d = 0; ad_dd = 0; hi_d = 0; hi_dd = 0; r_req = 0;
++        cs_n = 1; cs2_n = 1; rd_n = 1; wr_n = 1; t = 0; step = 0; lane = 0; ad_o = 0; hi_o = 0; q = 0;
++    end
++    always_ff @(posedge clk) begin
++        ad1 <= ad_i; ad2 <= ad1; hi1 <= hi_i; hi2 <= hi1;
++        ad_dd <= ad_d; hi_dd <= hi_d;
++        r_req <= req;
++        if (rst) begin
++            busy <= 0; done <= 0; on <= 0; trust <= 0; flash <= 0; ad_d <= 0; hi_d <= 0; r_req <= 0;
++            cs_n <= 1; cs2_n <= 1; rd_n <= 1; wr_n <= 1; t <= 0; step <= 0;
++        end else if (!busy) begin
++            t <= 0; step <= 0;
++            on <= mode != 2'd0;
++            if (mode == 2'd0) begin trust <= 0; flash <= 0; end
++            if (!r_req) done <= 0;
++            else if (!done) begin
++                q <= 32'hFFFF_FFFF; lane <= first;
++                if (!on || (we && !may)) done <= 1;
++                else busy <= 1;
++            end
++        end else begin
++            t <= t + 3'd1;
++            if (t == 3'd0) case (step)
++                3'd0: begin
++                    ad_o <= save ? {addr[15:2], lane} : {addr[16:2], lane[1]};
++                    hi_o <= save ? wdata[lane*8 +: 8] : addr[24:17];
++                    ad_d <= 1; hi_d <= !save || we;
++                end
++                3'd1: begin cs_n <= save; cs2_n <= !save; end
++                3'd2: if (!save) begin ad_d <= 0; hi_d <= 0; end
++                3'd3: begin rd_n <= we; wr_n <= !we; end
++                3'd5: begin
++                    rd_n <= 1; wr_n <= 1;
++                    if (!we) begin
++                        if (save) q[lane*8 +: 8] <= hi2;
++                        else q[lane[1]*16 +: 16] <= ad2;
++                        if (hdr) trust <= ad2[7:0] == 8'h96;
++                        if (code) flash <= ad2 == 16'h5841 || ad2 == 16'h5042;
++                    end
++                end
++                default: ;
++            endcase
++            else if (t == 3'd4 && step == 3'd5) begin cs_n <= 1; cs2_n <= 1; end
++            else if (t == 3'd7) begin
++                if (step != 3'd5) step <= step + 3'd1;
++                else begin
++                    step <= 0; ad_d <= 0; hi_d <= 0;
++                    if (rest != 0) lane <= next;
++                    else begin busy <= 0; done <= 1; end
++                end
++            end
++        end
++    end
++endmodule
++`default_nettype wire
+diff --git a/rtl/pocket/nds_settings.svh b/rtl/pocket/nds_settings.svh
+index f5dc0a3..ff20bdb 100644
+--- a/rtl/pocket/nds_settings.svh
++++ b/rtl/pocket/nds_settings.svh
+@@ -1,13 +1,14 @@
+ // Generated by tools/ds/settings.py: do not edit.
+ // Core Settings: bridge word index (address[7:2] of 0x500000xx), packet bit, width.
+-localparam integer SET_BITS = 20;
++localparam integer SET_BITS = 22;
+ localparam integer SET_SCREEN_ROTATION_IDX = 4, SET_SCREEN_ROTATION_BIT = 4, SET_SCREEN_ROTATION_W = 2;   // "Screen Rotation"
+ localparam integer SET_ASPECT_RATIO_IDX = 11, SET_ASPECT_RATIO_BIT = 0, SET_ASPECT_RATIO_W = 1;   // "Fill Single Screen"
+ localparam integer SET_SELECT_LR_IDX = 5, SET_SELECT_LR_BIT = 18, SET_SELECT_LR_W = 2;   // "Screen Toggle"
+ localparam integer SET_SELECT_ABXY_IDX = 6, SET_SELECT_ABXY_BIT = 1, SET_SELECT_ABXY_W = 1;   // "Cursor Toggle"
+ localparam integer SET_CURSOR_SPEED_IDX = 2, SET_CURSOR_SPEED_BIT = 2, SET_CURSOR_SPEED_W = 2;   // "Touch: Cursor Speed"
++localparam integer SET_GBA_CARTRIDGE_IDX = 12, SET_GBA_CARTRIDGE_BIT = 20, SET_GBA_CARTRIDGE_W = 2;   // "GBA Cartridge"
+ localparam integer SET_A_IN_TOUCH_MODE_IDX = 7, SET_A_IN_TOUCH_MODE_BIT = 6, SET_A_IN_TOUCH_MODE_W = 3;   // "Touch: A Button"
+ localparam integer SET_B_IN_TOUCH_MODE_IDX = 8, SET_B_IN_TOUCH_MODE_BIT = 9, SET_B_IN_TOUCH_MODE_W = 3;   // "Touch: B Button"
+ localparam integer SET_X_IN_TOUCH_MODE_IDX = 9, SET_X_IN_TOUCH_MODE_BIT = 12, SET_X_IN_TOUCH_MODE_W = 3;   // "Touch: X Button"
+ localparam integer SET_Y_IN_TOUCH_MODE_IDX = 10, SET_Y_IN_TOUCH_MODE_BIT = 15, SET_Y_IN_TOUCH_MODE_W = 3;   // "Touch: Y Button"
+-localparam [SET_BITS-1:0] SET_DEFAULT = 20'h00044;
++localparam [SET_BITS-1:0] SET_DEFAULT = 22'h00044;
+diff --git a/rtl/pocket/nds_video.sv b/rtl/pocket/nds_video.sv
+index a67f34b..e90c61d 100644
+--- a/rtl/pocket/nds_video.sv
++++ b/rtl/pocket/nds_video.sv
+@@ -21,6 +21,9 @@
+ //     clocks) from DS line 195, then the pad line, ending inside DS line 259. A two-line ring is
+ //     fetched one line ahead with 16-byte reads.
+ //   top only / bottom only, slot 1, 256 x 192: that screen alone, live.
++//   combined, slot 7, 256 x 230 (10:9, the Pocket's shape): the top screen full width and, under it, the touch
++//     screen's buttons, cut from the buffered bottom screen at 1:1 (nds_combine: Pokemon Platinum's battles).
++//     Rows 0-191 (0-143 with the moves up) go out live; the rest are 4,096-clock lines from DS line 195 (147).
+ // The top screen is engine A if POWCNT1 bit 15 is set, else engine B
+ // (taken at DS line 0). In touch mode the cursor is drawn into the bottom
+ // screen's pixels as they arrive.
+@@ -72,13 +75,17 @@ module nds_video #(parameter [23:0] BUF_W = 24'h38_0000) (
+     // ---------------- DS raster (from the DS's own line starts) ----------------
+     reg [12:0] hc = 0;                      // clk_sys clocks into the DS line (0..4259)
+     reg [8:0] dl = 0;
++    wire [1:0] cb_mode;                     // combined: what the last whole frame showed (nds_combine)
++    wire cb_cmd, cb_sel;
++    reg cb_page = 0, cb_moves = 0;          // ... taken for the frame being drawn (line 0) / sent (line 2)
++    reg cb_page_o = 0, cb_moves_o = 0;
+     reg top_a = 0;                          // engine A is the top screen at line 0 (NDS_SWAP_LINE0_MUT: the frame's)
+     reg [1:0] gen_layout = 0;
+     always @(posedge clk) begin
+         if (line_start) begin hc <= 0; dl <= vcount; end
+         else if (hc != 13'h1FFF) hc <= hc + 1'b1;
+-        if (line_start && vcount == 0) begin gen_layout <= layout_in; top_a <= swap; end
+-        if (line_start && vcount == 2) layout <= gen_layout;
++        if (line_start && vcount == 0) begin gen_layout <= layout_in; top_a <= swap; cb_page <= cb_mode == 2'd3; cb_moves <= cb_mode == 2'd2; end
++        if (line_start && vcount == 2) begin layout <= gen_layout; cb_page_o <= cb_page; cb_moves_o <= cb_moves; end
+         if (reset) begin hc <= 0; dl <= 0; end
+     end
+     assign frame_pulse = line_start && vcount == 0;
+@@ -102,7 +109,7 @@ module nds_video #(parameter [23:0] BUF_W = 24'h38_0000) (
+ `endif
+     always @(posedge clk) if (px_valid && new_px_line) begin sw_line <= px_line; sw_held <= swap; end
+     wire bot_px = px_eng == top_l;
+-    wire live_eng = gen_layout == 2'd2 ? top_l : !top_l;     // the engine the live screen shows
++    wire live_eng = gen_layout == 2'd2 || (gen_layout == 2'd3 && cb_page) ? top_l : !top_l;     // the engine the live screen shows
+     // the cursor (2026-11-15): a white cross (arms 5 px) with a 1 px black outline and the
+     // centre pixel left transparent; with the pen down the colours swap. The offsets are 9-bit, so
+     // the cross stops at the screen's edges (an 8-bit offset wrapped a cursor at x 251-255 onto x 0-4)
+@@ -122,6 +129,11 @@ module nds_video #(parameter [23:0] BUF_W = 24'h38_0000) (
+     reg [17:0] live [0:1023];
+     always @(posedge clk) if (px_valid && px_eng == live_eng) live[{px_line[1:0], px_x}] <= pix;
+ 
++    nds_combine combine (.clk(clk), .reset(reset), .en(gen_layout == 2'd3), .frame_end(line_start && vcount == 9'd193),
++        .px_valid(px_valid), .bot_px(bot_px), .px_line(px_line), .px_x(px_x), .px_rgb(px_rgb),
++        .mode(cb_mode), .cmd(cb_cmd), .fight_sel(cb_sel));
++    wire comb = layout == 2'd3;
++
+     // ---------------- stacked: bottom screen to SDRAM ----------------
+     // two-line stage of RGB565 pairs; a line is written once its x = 255 is in
+     reg [31:0] stage [0:255];
+@@ -146,7 +158,7 @@ module nds_video #(parameter [23:0] BUF_W = 24'h38_0000) (
+         if (w_ack) w_req <= 0;
+         if (reset) begin w_busy <= 0; w_pend <= 0; w_req <= 0; end
+         else begin
+-            if (gen_layout == 0 && px_valid && bot_px && px_x == 8'd255) begin
++            if ((gen_layout == 0 || gen_layout == 2'd3) && px_valid && bot_px && px_x == 8'd255) begin
+                 if (w_busy) begin w_pend <= 1; w_next <= px_line; end
+                 else begin w_busy <= 1; w_line <= px_line; wi <= 0; w_rd <= 1; end
+             end
+@@ -172,34 +184,53 @@ module nds_video #(parameter [23:0] BUF_W = 24'h38_0000) (
+     reg fetching = 0;
+     reg obuf = 0;
+     reg [7:0] k = 0;
+-    reg [11:0] lc = 0;                      // clk_sys clocks into a short line (0..1399)
++    reg [11:0] lc = 0;                      // clk_sys clocks into a short line (0..1399; combined: 0..4095)
+     wire buf_start = obuf && lc == 0;
+-    assign r_addr = {BUF_W[23:15], f_line, fq, 2'b00};
++    // combined: each line is put together from up to three source rows (seg: FIGHT, BAG and POKeMON, RUN), a whole
++    // row fetched for each and only the words that show written, to their place in the line (nds_combine_map)
++    reg [1:0] seg = 0;
++    reg [6:0] f_k = 0;                      // combined: the line being fetched
++    wire [7:0] cb_row;
++    wire [6:0] cb_dst;
++    wire cb_we;
++    wire [7:0] last_k = !comb ? 8'd192 : cb_moves_o ? 8'd86 : 8'd38;    // the pad line
++    nds_combine_map cmap (.moves(cb_moves_o), .k(f_k[6:0]), .seg(seg), .word({fq, fw}), .row(cb_row), .dst(cb_dst), .we(cb_we));
++    wire cb_begin = comb && line_start && vcount == (cb_moves_o ? 9'd146 : 9'd194);
++    wire cb_fetch = cb_moves_o || cb_cmd;   // neither: black lines, nothing to fetch
++    assign r_addr = {BUF_W[23:15], comb ? cb_row : f_line, fq, 2'b00};
+     always @(posedge clk) begin
+         if (r_ack) r_req <= 0;
+         if (r_rvalid) begin
+-            ring[{f_line[0], fq, fw}] <= r_rdata;
++            if (!comb || cb_we) ring[comb ? {f_k[0], cb_dst} : {f_line[0], fq, fw}] <= r_rdata;
+             fw <= fw + 1'b1;
+             if (fw == 2'd3) begin
+-                if (fq == 5'd31) begin fetching <= 0; ready_line <= f_line; end
++                if (fq == 5'd31) begin
++                    if (comb && !cb_moves_o && seg != 2'd2) begin seg <= seg + 1'b1; fq <= 0; r_req <= 1; end
++                    else begin fetching <= 0; ready_line <= comb ? {1'b0, f_k} : f_line; end
++                end
+                 else begin fq <= fq + 1'b1; r_req <= 1; end
+             end
+         end
+         if (reset) begin fetching <= 0; r_req <= 0; ready_line <= 8'hFF; end
+-        else if ((layout == 0 && line_start && vcount == 9'd194) || (buf_start && k < 8'd191)) begin
++        else if ((layout == 0 && line_start && vcount == 9'd194) || (!comb && buf_start && k < 8'd191)) begin
+             // line 0 before the bottom half starts, then line k+1 while line k shows
+             f_line <= buf_start ? k + 1'b1 : 8'd0; fq <= 0; fw <= 0; fetching <= 1;
+             r_req <= 1;
+         end
+-        if (buf_start && k != 8'd192 && (fetching || ready_line != k)) underruns <= underruns + 1'b1;
++        else if (cb_fetch && (cb_begin || (comb && buf_start && k < last_k - 1'b1))) begin
++            f_k <= buf_start ? k[6:0] + 1'b1 : 7'd0; seg <= 0; fq <= 0; fw <= 0; fetching <= 1;
++            r_req <= 1;
++        end
++        if (buf_start && k != last_k && (!comb || cb_fetch) && (fetching || ready_line != k)) underruns <= underruns + 1'b1;
+     end
+     always @(posedge clk) begin
+         if (reset) begin obuf <= 0; k <= 0; lc <= 0; end
+         else if (layout == 0 && line_start && vcount == 9'd195) begin obuf <= 1; k <= 0; lc <= 0; end
++        else if (comb && line_start && vcount == (cb_moves_o ? 9'd147 : 9'd195)) begin obuf <= 1; k <= 0; lc <= 0; end
+         else if (obuf) begin
+-            if (lc == 12'd1399) begin
++            if (comb ? lc == 12'hFFF : lc == 12'd1399) begin
+                 lc <= 0;
+-                if (k == 8'd192) obuf <= 0; else k <= k + 1'b1;                // 192: the pad line
++                if (k == last_k) obuf <= 0; else k <= k + 1'b1;                // 192: the pad line
+             end else lc <= lc + 1'b1;
+         end
+     end
+@@ -208,7 +239,7 @@ module nds_video #(parameter [23:0] BUF_W = 24'h38_0000) (
+     reg vt_s = 0, vt_d = 0;
+     always @(posedge clk) begin vt_s <= vid_t; vt_d <= vt_s; end
+     wire ph = vt_s != vt_d;                 // the clock after the one that saw a clk_vid edge
+-    wire live_line = dl >= 3 && dl <= 194;
++    wire live_line = dl >= 3 && dl <= (comb && cb_moves_o ? 9'd146 : 9'd194);
+     wire [7:0] m = dl[7:0] - 8'd3;
+     // the pixel counters' subtractions, two bits wider: their top bits are the 256-pixel DE windows
+     // (lc 240..1263, hc 400..1423), so no compares
+@@ -229,31 +260,35 @@ module nds_video #(parameter [23:0] BUF_W = 24'h38_0000) (
+     // DE line after VS (openfpga-PlayStation LEAD_LINE), and without it the top row was
+     // lost and a coloured row showed at the top (#65 green, #72/#87 red)
+     wire lead_line = dl == 2;
+-    wire pad_line = layout != 0 && dl == 195;           // single layouts; stacked pads with k == 192
++    wire pad_line = layout != 0 && !comb && dl == 195;           // single layouts; stacked pads with k == 192
+     wire pad_de = pad_line && hc_win;
+     wire lead_de = lead_line && hc_win;
+     wire de0 = buf_de || live_de || lead_de || pad_de;
+-    wire hs0 = (obuf && lc < 4) || (lead_line ? hc >= 16 && hc < 20 : hc < 4 && (layout != 0 || live_line));
++    wire hs0 = (obuf && lc < 4) || (lead_line ? hc >= 16 && hc < 20 : hc < 4 && ((layout != 0 && !comb) || live_line));
+     wire vs0 = lead_line && hc < 4;
+     wire slot0 = (obuf && lc >= 1264 && lc < 1268) || ((live_line || lead_line || pad_line) && hc >= 1424 && hc < 1428);
+     reg [31:0] ring_q = 0;
+     reg [17:0] live_q = 0;
+-    reg de1 = 0, hs1 = 0, vs1 = 0, slot1 = 0, buf1 = 0, buf1s = 0, half1 = 0, lead1 = 0;
++    reg de1 = 0, hs1 = 0, vs1 = 0, slot1 = 0, buf1 = 0, buf1s = 0, half1 = 0, lead1 = 0, hl1 = 0;
++    // the combined layout marks a chosen FIGHT itself: the game's own corners round it are not in the cut
++    wire hl = comb && !cb_moves_o && cb_sel && buf_x < 9'd76 && (buf_x < 9'd2 || buf_x > 9'd73 || k < 8'd2 || k > 8'd35);
+     // the scaler slot word's slot: stacked 0, one screen 1; rotated (2026-10-28: all layouts) stacked
+     wire one = layout != 0 && !buf1s;
+     // 2 (left) and 3 (right), one screen 4 (left) and 5 (right); Fill Screen, one screen unrotated: 6 (the maintainer,
+     // 2026-11-14: two stacked screens can't fill the Pocket, so stacked stays Original)
+-    wire [2:0] slot_n = rotation == 2'd1 ? (one ? 3'd4 : 3'd2) : rotation == 2'd2 ? (one ? 3'd5 : 3'd3) :
++    wire [2:0] slot_n = comb ? 3'd7 : rotation == 2'd1 ? (one ? 3'd4 : 3'd2) : rotation == 2'd2 ? (one ? 3'd5 : 3'd3) :
+                         fill && one ? 3'd6 : {2'b00, one};
+     always @(posedge clk) begin
++        hl1 <= hl;
+         ring_q <= ring[{k[0], buf_x[7:1]}];
+         live_q <= live[{m[1:0], live_x[7:0]}];
+         de1 <= de0; hs1 <= hs0; vs1 <= vs0; slot1 <= slot0; buf1 <= buf_de; buf1s <= obuf; half1 <= buf_x[0];
+-        lead1 <= lead_de || pad_de || (buf_de && k == 8'd192);
++        lead1 <= lead_de || pad_de || (buf_de && (k == last_k || (comb && !cb_fetch)));
+         if (ph) begin
+             de <= de1; hs <= hs1; vs <= vs1;
+             if (de1) begin
+                 if (lead1) rgb <= 24'h0;
++                else if (buf1 && hl1) rgb <= 24'hFFFFFF;
+                 else if (buf1) begin
+                     reg [15:0] c;
+                     c = half1 ? ring_q[31:16] : ring_q[15:0];
+diff --git a/scripts/build_ds.sh b/scripts/build_ds.sh
+index 2e70a48..e4a67e0 100755
+--- a/scripts/build_ds.sh
++++ b/scripts/build_ds.sh
+@@ -182,7 +182,7 @@ echo "PROJECT_REVISION = \"$top\"" > $top.qpf
+   done
+   echo "set_global_assignment -name SEARCH_PATH \"$root/rtl/pocket\""     # nds_settings.svh
+   for f in nds_sig.sv nds_cdc.sv nds_pll_ds.sv nds_sdram_mc.sv nds_sdram_bus.sv nds_apf_host.sv nds_save_read.sv nds_cart_cache.sv nds_cart_scpu.sv nds_bport_share.sv nds_bus_tests.sv \
+-           nds_log.sv psx_pocket_pad_combo.sv nds_controls.sv nds_x2b.sv nds_psram.sv nds_video.sv nds_audio_interp.sv nds_sram.sv core_top_ds.sv; do
++           nds_log.sv psx_pocket_pad_combo.sv nds_controls.sv nds_x2b.sv nds_psram.sv nds_gbaslot.sv nds_combine.sv nds_combine_map.sv nds_video.sv nds_audio_interp.sv nds_sram.sv core_top_ds.sv; do
+     echo "set_global_assignment -name SYSTEMVERILOG_FILE \"$root/rtl/pocket/$f\""
+   done
+   # PSRAM read data and WAIT in the input registers, as PocketQuake and openfpga-PlayStation's PSRAM probes
+diff --git a/sim/pocket/combine/check.py b/sim/pocket/combine/check.py
+new file mode 100644
+index 0000000..afb0d09
+--- /dev/null
++++ b/sim/pocket/combine/check.py
+@@ -0,0 +1,12 @@
++import sys,os,glob,numpy as np
++sys.path.insert(0,os.path.dirname(os.path.abspath(__file__))); import model
++def rd(p):
++    d=open(p,'rb').read().split(b'\n',3); w,h=map(int,d[1].split()); return np.frombuffer(d[3],np.uint8).reshape(h,w,3)
++src=sorted(glob.glob(sys.argv[1]+'/*.ppm')); out=sorted(glob.glob(sys.argv[2]+'/*.ppm')); bad=0; n=[0]*4
++for i,(m,o) in enumerate(model.run([rd(p) for p in src])):
++    if i>=len(out): break
++    n[m]+=1; r=rd(out[i])
++    if r.shape!=(232,256,3) or r[0].any() or r[-1].any(): print(src[i],'shape or lead/pad lines',r.shape); bad+=1; continue
++    d=(r[1:-1]!=o).any(2)
++    if d.any(): bad+=1; y,x=np.where(d); print(src[i],'mode',m,'wrong',d.sum(),'rows',y.min(),y.max(),'cols',x.min(),x.max())
++log=open(sys.argv[3]).read().split('\n')[:-1]; print(log[-1]); print('frames',sum(n),'top/commands/moves/page',n,'wrong',bad); sys.exit(bad>0)
+diff --git a/sim/pocket/combine/gen_map.py b/sim/pocket/combine/gen_map.py
+new file mode 100644
+index 0000000..8babf87
+--- /dev/null
++++ b/sim/pocket/combine/gen_map.py
+@@ -0,0 +1,36 @@
++"""Writes rtl/pocket/nds_combine_map.sv from model.py's cuts: the two tables as plain cases, so that the RTL and the
++model can't disagree about a cut."""
++import os,sys
++sys.path.insert(0,os.path.dirname(os.path.abspath(__file__))); from model import CMD,MOV
++F,B,R,P=CMD; o=[]
++row=[]
++for seg,r in ((0,F[1]),(1,B[1]),(2,R[1])):
++    for k,v in enumerate(r): row.append((f"{{1'b0, 2'd{seg}, 7'd{k}}}",v))
++for k,v in enumerate(MOV): row.append((f"{{1'b1, 2'd0, 7'd{k}}}",v))
++dst=[]; x=0; pos=[]
++for c,_ in CMD: pos.append(x); x+=len(c)
++for seg,parts in ((0,(0,)),(1,(1,3)),(2,(2,))):
++    for p in parts:
++        c=CMD[p][0]
++        for i in range(0,len(c),2):
++            assert c[i]%2==0 and c[i+1]==c[i]+1 and (pos[p]+i)%2==0
++            dst.append((seg,c[i]//2,(pos[p]+i)//2))
++print('''// SPDX-License-Identifier: GPL-3.0-or-later
++// Generated by sim/pocket/combine/gen_map.py from model.py; do not edit.
++// Line k of the combined picture's lower part, segment seg (commands: 0 FIGHT, 1 BAG and POKeMON, 2 RUN; moves: 0):
++// the bottom-screen row to read, and for each of its 128 words (two pixels) whether it shows and where.
++`default_nettype none
++module nds_combine_map (
++    input wire moves,
++    input wire [6:0] k,
++    input wire [1:0] seg,
++    input wire [6:0] word,
++    output reg [7:0] row,
++    output reg [6:0] dst,
++    output reg we
++);
++    always @* case ({moves, seg, k})''')
++for a,v in row: print(f"        {a}: row = 8'd{v};")
++print("        default: row = 8'bx;\n    endcase\n    reg [7:0] d;\n    always @* case ({seg, word})")
++for s,w,v in dst: print(f"        {{2'd{s}, 7'd{w}}}: d = 8'd{128+v};")
++print("        default: d = 8'b0xxxxxxx;\n    endcase\n    always @* begin we = moves || d[7]; dst = moves ? word : d[6:0]; end\nendmodule\n`default_nettype wire")
+diff --git a/sim/pocket/combine/model.py b/sim/pocket/combine/model.py
+new file mode 100644
+index 0000000..290eb52
+--- /dev/null
++++ b/sim/pocket/combine/model.py
+@@ -0,0 +1,34 @@
++"""Reference model of nds_video's combined layout (layout 3) for a run of frames."""
++import numpy as np
++def rng(*s): return [v for a,b in s for v in range(a,b+1)]
++CMD=[(rng((22,27),(84,147),(230,235)), rng((34,43),(70,91),(121,126))),      # FIGHT
++     (rng((0,11),(26,55),(66,79)),     rng((145,155),(163,176),(179,191))),  # BAG
++     (rng((88,99),(114,143),(156,167)),rng((152,166),(170,184),(184,191))),  # RUN
++     (rng((176,183),(190,243),(246,253)),rng((145,155),(163,176),(179,191)))]# POKeMON
++MOV=rng((25,32),(40,67),(72,78),(89,96),(104,131),(136,142))
++def classify(t,b,st):
++    mode,_,hold=st; s=lambda a,y,x:[int(v) for v in a[y,x]]
++    red=lambda p:p[0]>=46 and p[1]<30 and p[2]<30
++    blue=lambda p:p[2]>=38 and p[0]<28 and 23<=p[1]<50
++    orange=lambda p:p[0]>=46 and 28<=p[1]<50 and p[2]<28
++    grey=lambda p:23<=p[0]<50 and abs(p[0]-p[1])<3 and abs(p[0]-p[2])<3
++    if red(s(b,60,128)) and orange(s(b,160,40)) and blue(s(b,166,128)): return 1,red(s(b,27,2)),120
++    if all(blue(s(b,166,x)) for x in (40,128,216)): return 2,False,120
++    if (hold and grey(s(t,184,120)) and grey(s(t,184,200))) or (mode==3 and min(s(t,184,200))<59): return 3,False,120
++    return 0,False,max(hold-1,0)
++def x8(a): return (a<<2|a>>4).astype(np.uint8)                   # 6 bits as the live path sends them
++def x565(a):                                                      # the buffered path: RGB565
++    r,g,b=a[...,0]>>1,a[...,1],a[...,2]>>1
++    return np.stack([r<<3|r>>2,g<<2|g>>4,b<<3|b>>2],-1).astype(np.uint8)
++def run(frames):
++    """frames: 384x256x3 arrays, 8 bits. Yields (mode, 230x256x3)."""
++    st=(0,False,0)
++    for f in frames:
++        f=f>>2; t,b=f[:192],f[192:]; last=st[0]; st=classify(t,b,st); o=np.zeros((230,256,3),np.uint8)
++        o[:192]=x8(b if last==3 else t)
++        if last==2: o[144:]=x565(b[MOV])
++        elif st[0]==1:
++            x=0
++            for c,r in CMD: o[192:,x:x+len(c)]=x565(b[np.ix_(r,c)]); x+=len(c)
++            if st[1]: o[192:194,:76]=o[228:,:76]=o[192:,:2]=o[192:,74:76]=255
++        yield st[0],o
+diff --git a/sim/pocket/combine/run.sh b/sim/pocket/combine/run.sh
+new file mode 100755
+index 0000000..193eea1
+--- /dev/null
++++ b/sim/pocket/combine/run.sh
+@@ -0,0 +1,10 @@
++#!/bin/bash
++# sim/pocket/combine/run.sh FRAMES_DIR [LAYOUT]: nds_video's combined layout against model.py, every pixel of every
++# frame. FRAMES_DIR holds 256x384 PPMs (top screen over bottom) of consecutive frames; none are kept in the repository.
++set -e
++here=$(cd "$(dirname "$0")" && pwd); root=$here/../../..; w=$(mktemp -d); mkdir $w/out
++verilator --cc --exe --build -O3 -Wno-fatal -Wno-WIDTH --top-module nds_video -Mdir $w/obj $root/rtl/pocket/nds_combine.sv $root/rtl/pocket/nds_combine_map.sv $root/rtl/pocket/nds_video.sv $here/tb.cpp > $w/build.log 2>&1 || { tail -30 $w/build.log; exit 1; }
++$w/obj/Vnds_video ${2:-3} $w/out "$1"/*.ppm > $w/run.log
++echo "output in $w"
++[ "${2:-3}" = 3 ] || { tail -2 $w/run.log; exit 0; }
++python3 $here/check.py "$1" $w/out $w/run.log
+diff --git a/sim/pocket/combine/tb.cpp b/sim/pocket/combine/tb.cpp
+new file mode 100644
+index 0000000..5f5a9dd
+--- /dev/null
++++ b/sim/pocket/combine/tb.cpp
+@@ -0,0 +1,36 @@
++// Drives nds_video with recorded DS frames (256x384 PPMs, top screen over bottom) and writes what leaves for the
++// APF scaler.  usage: tb LAYOUT OUTDIR frame.ppm...   Prints each frame's DE lines and scaler slot.
++#include "Vnds_video.h"
++#include "verilated.h"
++#include <cstdio>
++#include <cstdlib>
++#include <vector>
++#include <string>
++#include <deque>
++typedef std::vector<unsigned char> V;
++static V rd(const char*p){FILE*f=fopen(p,"rb");int w,h,m;if(!f||fscanf(f,"P6 %d %d %d",&w,&h,&m)!=3)exit(2);fgetc(f);V d(w*h*3);if(fread(d.data(),1,d.size(),f)!=d.size())exit(3);fclose(f);return d;}
++int main(int c,char**v){
++  auto*t=new Vnds_video;int layout=atoi(v[1]);std::string out=v[2];std::vector<unsigned>mem(1<<22);srand(1);
++  std::vector<V>fr;for(int i=3;i<c;i++)fr.push_back(rd(v[i]));
++  t->reset=1;t->swap=1;t->layout_in=layout;t->clk=0;long cyc=0;
++  std::deque<unsigned>rq;int rwait=0,wwait=0;std::vector<unsigned>line;std::vector<std::vector<unsigned>>pic;int slot=-1,fidx=0;bool pde=false,pvs=false;
++  int vc=255,hc=0;const V*cur=&fr[0];int fi=-1;
++  auto flush=[&](){ if(fidx>0&&!pic.empty()){char p[300];snprintf(p,300,"%s/%04d.ppm",out.c_str(),fidx-1);FILE*f=fopen(p,"wb");int h=pic.size();fprintf(f,"P6\n256 %d\n255\n",h);int bad=0;for(auto&l:pic){if(l.size()!=256)bad++;for(int x=0;x<256;x++){unsigned q=x<(int)l.size()?l[x]:0xFF00FF;fputc(q>>16&255,f);fputc(q>>8&255,f);fputc(q&255,f);}}fclose(f);printf("frame %d lines %d badlen %d slot %d underruns %d\n",fidx-1,h,bad,slot,(int)t->underruns);}pic.clear();fidx++;};
++  while(fi<(int)fr.size()){
++    t->line_start=hc==0;t->vcount=vc;t->reset=cyc<20;
++    if(hc==0&&vc==0){fi++;if(fi<(int)fr.size())cur=&fr[fi];}
++    int px=hc-3100;t->px_valid=0;                       // both engines' line vc during its HBlank
++    if(vc<192&&px>=0&&px<1024&&(px&1)==0){int e=px>>9,x=(px>>1)&255;const unsigned char*q=&(*cur)[((e?192:0)+vc)*256*3+x*3];t->px_valid=1;t->px_eng=e;t->px_line=vc;t->px_x=x;t->px_rgb=(q[2]>>2)<<12|(q[1]>>2)<<6|q[0]>>2;}
++    if((cyc&3)==0)t->vid_t=!t->vid_t;
++    t->w_ack=0;if(t->w_req){if(wwait==0)wwait=4+rand()%20;else if(--wwait==0){mem[t->w_addr&0x3FFFFF]=t->w_data;t->w_ack=1;}}
++    t->r_ack=0;t->r_rvalid=0;
++    if(!rq.empty()){if(rwait>0)rwait--;else{t->r_rvalid=1;t->r_rdata=rq.front();rq.pop_front();}}
++    else if(t->r_req){if(rand()%6==0){t->r_ack=1;rwait=8+rand()%10;for(int i=0;i<4;i++)rq.push_back(mem[(t->r_addr+i)&0x3FFFFF]);}}
++    t->clk=1;t->eval();t->clk=0;t->eval();
++    if((cyc&3)==0){ // a clk_vid sample, midway between changes
++      if(t->vs&&!pvs)flush();
++      if(t->de)line.push_back(t->rgb);else if(pde){pic.push_back(line);line.clear();slot=t->rgb>>13;}
++      pde=t->de;pvs=t->vs;}
++    cyc++;if(++hc==4260){hc=0;if(++vc==263)vc=0;}
++  }
++  return 0;}
+diff --git a/sim/pocket/gbaslot/run.sh b/sim/pocket/gbaslot/run.sh
+new file mode 100755
+index 0000000..41062a2
+--- /dev/null
++++ b/sim/pocket/gbaslot/run.sh
+@@ -0,0 +1,7 @@
++#!/bin/bash
++# sim/pocket/gbaslot/run.sh: nds_gbaslot against a model cartridge. With "replay MODE ROM SAVE WANTED TRACE..." it runs a
++# game's logged cartridge accesses instead and compares the save they leave.
++set -e
++here=$(cd "$(dirname "$0")" && pwd); w=$(mktemp -d)
++verilator --cc --exe --build -O3 -Wno-fatal -Wno-WIDTH --top-module nds_gbaslot -Mdir $w $here/../../../rtl/pocket/nds_gbaslot.sv $here/tb.cpp > $w/log 2>&1 || { tail -30 $w/log; exit 1; }
++$w/Vnds_gbaslot "$@"
+diff --git a/sim/pocket/gbaslot/tb.cpp b/sim/pocket/gbaslot/tb.cpp
+new file mode 100644
+index 0000000..3ec3261
+--- /dev/null
++++ b/sim/pocket/gbaslot/tb.cpp
+@@ -0,0 +1,77 @@
++// nds_gbaslot against a model of a GBA cartridge at its pins: a ROM with an address latch, and a 128 KiB Macronix
++// flash (ID, 4 KiB sector erase, byte program, banks). Checks data, what may write, and that no pin is driven twice.
++#include "Vnds_gbaslot.h"
++#include "verilated.h"
++#include <cstdio>
++#include <cstdlib>
++#include <vector>
++#include <cstring>
++#include <string>
++static Vnds_gbaslot*t; static std::vector<unsigned char> rom(1<<20), fl(1<<17); static bool present=true; static long cyc=0; static int errs=0;
++static unsigned lat=0; static bool pcs=1,prd=1,pwr=1; static int bank=0,st=0; static bool idm=false; static int adt=0,hit=0; static unsigned progs=0,erases=0; static int rdlow=0,minrd=1<<30,setup=0,minsetup=1<<30;
++#define FAIL(...) do{printf("FAIL cyc %ld: ",cyc);printf(__VA_ARGS__);puts("");errs++;}while(0)
++static void fwrite8(unsigned a,unsigned char d){ // flash commands
++  if(st==5){st=0; // program
++    fl[bank<<16|a]&=d;progs++;return;}
++  if(st==6){st=0;bank=d&1;return;}
++  if(d==0xF0){st=0;idm=false;return;}
++  if(a==0x5555&&d==0xAA&&(st==0)){st=1;return;} if(a==0x2AAA&&d==0x55&&st==1){st=2;return;}
++  if(st==2&&a==0x5555){st=0;if(d==0x90)idm=true;else if(d==0xA0)st=5;else if(d==0xB0)st=6;else if(d==0x80)st=10;return;}
++  if(st==10&&a==0x5555&&d==0xAA){st=11;return;} if(st==11&&a==0x2AAA&&d==0x55){st=12;return;}
++  if(st==12){st=0;if(d==0x30){memset(&fl[bank<<16|(a&0xF000)],0xFF,4096);erases++;}return;} st=0;}
++static void tick(){
++  // the cartridge's drive
++  bool cs=t->cs_n||!t->on,cs2=t->cs2_n||!t->on,rd=t->rd_n,wr=t->wr_n; unsigned bus=t->ad_oe?t->ad_o:0xA5C3; unsigned hi=t->hi_oe?t->hi_o:0x5A;
++  bool romd=present&&!cs&&!rd, fld=present&&!cs2&&!rd;
++  if(romd){if(t->ad_oe||t->ad_dir)FAIL("AD driven against the ROM");bus=rom[lat*2]|rom[lat*2+1]<<8;}
++  if(fld){if(t->hi_oe||t->hi_dir)FAIL("data driven against the flash");if(!t->ad_oe)FAIL("no address for the flash");unsigned a=t->ad_o;hi=idm&&a<2?(a?0x09:0xC2):fl[bank<<16|a];}
++  if(t->ad_oe&&!t->ad_dir||t->hi_oe&&!t->hi_dir)FAIL("driving against an inward translator");
++  if(!rd&&!wr)FAIL("/RD and /WR together"); if(!t->cs_n&&!t->cs2_n)FAIL("both selects");
++  if(!t->on&&(!t->cs_n||!t->cs2_n||!rd||!wr||t->ad_oe||t->hi_oe))FAIL("pins move while off");
++  if(!rd)rdlow++;else{if(!prd&&rdlow<minrd)minrd=rdlow;rdlow=0;}
++  if(!cs&&pcs){if(!t->ad_oe||!t->hi_oe)FAIL("no address at /CS");lat=(t->hi_o<<16|t->ad_o)&(rom.size()/2-1);if(setup<minsetup)minsetup=setup;} setup=cs&&t->ad_oe?setup+1:0;
++  if(wr&&!pwr&&!cs2){if(!t->hi_oe)FAIL("no data at /WR");fwrite8(t->ad_o,t->hi_o);hit++;} if(!wr&&!cs)FAIL("ROM write strobe");
++  pcs=cs;prd=rd;pwr=wr; t->ad_i=bus;t->hi_i=hi; t->clk=1;t->eval();t->clk=0;t->eval();cyc++;}
++static unsigned acc(bool we,unsigned a,int be,unsigned w=0){t->we=we;t->addr=a&0x3FFFFFF;t->be=be;t->wdata=w;t->req=1;int n=0;do{tick();if(++n>2000){FAIL("hang");break;}}while(!t->done);unsigned q=t->q;t->req=0;tick();tick();return q;}
++static unsigned char sb9(unsigned a){return acc(0,0x2000000|(a&~3u),15)>>(a&3)*8;}           // as the ARM9 reads a byte
++static unsigned char sb7(unsigned a){return acc(0,0x2000000|a,1<<(a&3))>>(a&3)*8;}             // as the ARM7 does
++static void wb(unsigned a,unsigned char d){acc(1,0x2000000|a,1<<(a&3),d*0x01010101u);}
++static void cmd(unsigned char d){wb(0x5555,0xAA);wb(0x2AAA,0x55);wb(0x5555,d);}
++#define CHK(c,...) do{if(!(c))FAIL(__VA_ARGS__);}while(0)
++static std::vector<unsigned char> load(const char*f){std::vector<unsigned char> v;FILE*p=fopen(f,"rb");if(!p){perror(f);exit(1);}int c;while((c=fgetc(p))!=EOF)v.push_back(c);fclose(p);return v;}
++// tb replay MODE ROM SAVE WANTED TRACE...: a game's accesses as an emulator logged them (R/r/w address value cCPU)
++static int replay(int n,char**v){rom=load(v[3]);fl=load(v[4]);auto want=load(v[5]);auto was=fl;long nr=0,nw=0,bad=0;t->rst=1;t->eval();for(int i=0;i<10;i++)tick();t->rst=0;t->mode=atoi(v[2]);for(int i=0;i<4;i++)tick();
++  for(int k=6;k<n;k++){FILE*f=fopen(v[k],"r");char c;unsigned a,d,cpu;while(fscanf(f," %c %x %x c%u",&c,&a,&d,&cpu)==4){a&=0x3FFFFFF;
++    if(c=='R'){unsigned q=acc(0,a,cpu?(a&2?12:3):15)>>((a&2)*8)&0xFFFF;nr++;bad+=q!=d;}
++    else if(c=='r'){unsigned q=cpu?sb7(a&0xFFFF):sb9(a&0xFFFF);nr++;bad+=q!=d;if(q!=d&&bad<6)printf("%s read %x: %x, the emulator %x\n",v[k],a,q,d);}
++    else if(c=='w'){wb(a&0xFFFF,d);nw++;}else acc(1,a,a&2?12:3,d*0x10001u);}fclose(f);}
++  printf("mode %s: %ld reads (%ld differ), %ld writes, %u bytes programmed, %u sectors erased; save %s the emulator's, %s the original; %.2f s of bus time; errors %d\n",v[2],nr,bad,nw,progs,erases,fl==want?"equals":"differs from",fl==was?"equals":"differs from",cyc/67.03e6,errs);return errs!=0;}
++int main(int argc,char**argv){t=new Vnds_gbaslot;if(argc>1&&std::string(argv[1])=="replay")return replay(argc,argv);srand(3);for(auto&b:rom)b=rand();for(auto&b:fl)b=rand();rom[0xB2]=0x96;std::vector<unsigned char> keep=fl;
++  auto w32=[&](unsigned a){return rom[a]|rom[a+1]<<8|rom[a+2]<<16|(unsigned)rom[a+3]<<24;};
++  t->rst=1;t->eval();for(int i=0;i<10;i++)tick();t->rst=0;t->mode=0;tick();tick();
++  CHK(acc(0,0,15)==~0u,"off reads ones");cmd(0x90);CHK(hit==0,"off writes");
++  t->mode=1;for(int i=0;i<4;i++)tick();
++  for(int i=0;i<3000;i++){unsigned a=(rand()&0xFFFFC);CHK(acc(0,a,15)==w32(a),"rom word %x",a);a|=(rand()&1)*2;unsigned h=acc(0,a,a&2?12:3);CHK((h>>((a&2)*8)&0xFFFF)==(unsigned)(rom[a]|rom[a+1]<<8),"rom half %x",a);}
++  for(int i=0;i<3000;i++){unsigned a=rand()&0xFFFF;CHK(sb9(a)==fl[a],"save byte (ARM9) %x",a);CHK(sb7(a)==fl[a],"save byte (ARM7) %x",a);}
++  rom[0xAC]='X';rom[0xAD]='X';acc(0,0xAC,15);acc(0,0xB0,15);cmd(0x90);CHK(hit==0,"read only writes to a cartridge that may have save RAM");
++  // read only with a Pokemon cartridge: identifies, changes banks, and nothing can alter the save
++  rom[0xAC]='B';rom[0xAD]='P';acc(0,0xAC,15);cmd(0x90);CHK(sb9(0)==0xC2&&sb9(1)==0x09,"flash ID, read only");cmd(0xF0);CHK(sb9(0)==fl[0],"ID left");
++  cmd(0xB0);wb(0,1);CHK(sb9(0x77)==fl[0x10077],"bank 1, read only");cmd(0xB0);wb(0,0);
++  for(int i=0;i<20000;i++){static const unsigned char D[]={0xAA,0x55,0x90,0xA0,0x80,0x30,0x10,0xB0,0xF0,0,1};static const unsigned A[]={0x5555,0x2AAA,0,0x3000,0x5000};
++    if(i&1){cmd(D[rand()%11]);wb(A[rand()%5],D[rand()%11]);}else if(rand()%8==0)acc(1,0x2000000|A[rand()%5],rand()&15,rand());else wb(rand()&0xFFFF,rand());}
++  for(int i=0;i<200;i++){cmd(0xA0);wb(i,0);cmd(0x80);wb(0x5555,0xAA);wb(0x2AAA,0x55);wb(0x3000,0x30);wb(0x5555,0x10);}
++  CHK(fl==keep&&!progs&&!erases,"read only changed the save");cmd(0xF0);cmd(0xB0);wb(0,0);hit=0;
++  t->mode=0;for(int i=0;i<4;i++)tick();t->mode=2;for(int i=0;i<4;i++)tick();
++  cmd(0x90);CHK(hit==0,"writes before the header was read");
++  rom[0xB2]=0x97;acc(0,0xB0,15);cmd(0x90);CHK(hit==0,"writes with a wrong header");
++  rom[0xB2]=0x96;acc(0,0xB0,15);cmd(0x90);CHK(hit==3,"ID command");CHK(sb9(0)==0xC2&&sb9(1)==0x09,"flash ID");wb(0x5555,0xF0);
++  acc(1,0x12345,15,0xFFFFFFFF);                                                                 // a ROM write: dropped
++  // what a migration does: choose a bank, erase a sector, program it, read it back; the rest of the save untouched
++  for(int b=0;b<2;b++){cmd(0xB0);wb(0,b);unsigned s=0x3000+b*0x9000;cmd(0x80);wb(0x5555,0xAA);wb(0x2AAA,0x55);wb(s,0x30);
++    for(int i=0;i<4096;i++)CHK(i%97||sb9(s+i)==0xFF,"erased");
++    for(int i=0;i<4096;i++){cmd(0xA0);wb(s+i,(i*7+b)&255);keep[b<<16|(s+i)]=(i*7+b)&255;}
++    for(int i=0;i<4096;i++)CHK(sb9(s+i)==((i*7+b)&255),"programmed");}
++  CHK(fl==keep,"the rest of the save changed");CHK(progs==8192&&erases==2,"progs %u erases %u",progs,erases);
++  present=false;acc(0,0xB0,15);hit=0;cmd(0x90);CHK(hit==3||hit==0,"x");                            // pulled out: nothing hangs
++  long c0=cyc;acc(0,0,15);long c1=cyc;acc(0,0x2000000,15);long c2=cyc;
++  printf("/RD low %d clk, address before /CS %d clk, ROM word %ld clk, save word %ld clk, errors %d\n",minrd,minsetup,c1-c0,c2-c1,errs);return errs!=0;}
+diff --git a/tools/ds/package.py b/tools/ds/package.py
+index 5076176..be4b4f7 100644
+--- a/tools/ds/package.py
++++ b/tools/ds/package.py
+@@ -35,7 +35,7 @@ def art(png, size):
+     return (ROOT / 'support/pocket-art' / png).with_suffix('.bin').read_bytes()
+ 
+ ROOT = Path(__file__).resolve().parents[2]
+-CORE = 'GuardianSoul.NintendoDS'
++CORE = 'breezybeedrill83.NintendoDS'   # a fork's own name: installs beside GuardianSoul's core
+ PLATFORM = 'nds'  # the maintainer 2026-11-06: as the other cores (gba, n64); the release's platform
+ LOG_FILE = 'nds-log.bin'
+ LOG_BYTES = 516                 # rtl/pocket/core_top_ds.sv's log: 128 words + 4 spare
+@@ -76,7 +76,7 @@ def main():
+     desc = next((a.split('=', 1)[1] for a in sys.argv[3:] if a.startswith('--desc=')),
+                 'Nintendo DS (NDS_Pocket Phase 2: CPUs, system, 2D; no 3D or sound yet)')
+     if diag:
+-        CORE = 'GuardianSoul.NintendoDSDiag'
++        CORE = 'breezybeedrill83.NintendoDSDiag'
+     rbf, out = Path(sys.argv[1]), Path(sys.argv[2])
+     original = rbf.read_bytes()
+     if len(original) < 10000:
+@@ -90,6 +90,11 @@ def main():
+     core = sd / 'Cores' / CORE
+     core.mkdir(parents=True)
+     (core / 'bitstream.rbf_r').write_bytes(reversed_rbf)
++    # the Boot ROM slot's image, as sim/pocket_ds/run.py puts it together: the boot ROM, then SERV's firmware at 8 KiB
++    boot, scpu = (ROOT / 'sw/boot/bootrom.bin').read_bytes(), (ROOT / 'sw/scpu/cache.bin').read_bytes()
++    own = sd / 'Assets' / PLATFORM / CORE
++    own.mkdir(parents=True)
++    (own / 'nds_boot.bin').write_bytes(boot.ljust(8192, b'\0') + scpu.ljust(4096, b'\0'))
+     (core / 'icon.bin').write_bytes(art('core-icon.png', (36, 36)))
+ 
+     def write(name, value):
+@@ -98,10 +103,10 @@ def main():
+         'magic': 'APF_VER_1',
+         'metadata': {'platform_ids': [PLATFORM], 'shortname': 'NintendoDSDiag' if diag else 'NintendoDS',
+                      'description': desc,
+-                     'author': 'GuardianSoul', 'url': 'https://github.com/GuardianSoul/openfpga-NintendoDS', 'version': VERSION, 'date_release': '2026-10-23'},
++                     'author': 'breezybeedrill83', 'url': 'https://github.com/breezybeedrill83/openfpga-NintendoDS', 'version': VERSION, 'date_release': '2026-10-23'},
+         'framework': {'target_product': 'Analogue Pocket', 'version_required': '1.1',
+                       'sleep_supported': False, 'dock': {'supported': True, 'analog_output': False},
+-                      'hardware': {'link_port': False, 'cartridge_adapter': -1}},
++                      'hardware': {'link_port': False, 'cartridge_adapter': 0}},
+         'cores': [{'name': 'default', 'id': 0, 'filename': 'bitstream.rbf_r'}]}})
+     # Slot order matters: the core writes the log's size into data-table word
+     # 9 (slot 4) and finds the others by ID.
+@@ -142,9 +147,10 @@ def main():
+         {'width': 256, 'height': 192, 'aspect_w': 4, 'aspect_h': 3, 'rotation': 90, 'mirror': 0},
+         # Core Setting "Aspect Ratio: Fill Screen" (nds_video): top only or bottom only, unrotated, at the Pocket's
+         # own 10:9 and 16:9 docked, as openfpga-PlayStation's Fill modes; stacked and rotated layouts keep their shape
+-        # (APF takes 8 modes: 7 is free)
+         {'width': 256, 'height': 192, 'aspect_w': 10, 'aspect_h': 9, 'dock_aspect_w': 16, 'dock_aspect_h': 9,
+-         'rotation': 0, 'mirror': 0}]}})
++         'rotation': 0, 'mirror': 0},
++        # combined (nds_video layout 3): the top screen with the touch screen's buttons under it, square pixels
++        {'width': 256, 'height': 230, 'aspect_w': 256, 'aspect_h': 230, 'rotation': 0, 'mirror': 0}]}})
+     write('input.json', {'input': {'magic': 'APF_VER_1', 'controllers': [
+         {'type': 'default', 'mappings': [
+             {'id': 0, 'name': 'A', 'key': 'pad_btn_a'},
+diff --git a/tools/ds/settings.py b/tools/ds/settings.py
+index 2af7cb4..2cd7229 100644
+--- a/tools/ds/settings.py
++++ b/tools/ds/settings.py
+@@ -62,13 +62,18 @@ SETTINGS = [
+     # ids 3 and 5 were earlier speed sets, so a new id resets saved positions)
+     ('Touch: Cursor Speed', 6, 0x5000_0008, 2, 2, 1, [
+         (0, 'Slow'), (1, 'Normal'), (2, 'Fast')]),
++    # GBA Cartridge (nds_gbaslot): the Pocket's cartridge slot as the DS's GBA slot. Off until asked for; Read and
++    # Write lets a game change the cartridge's own save (migration takes the Pokemon off it); Read Only is enough for
++    # dual-slot wild Pokemon
++    ('GBA Cartridge', 18, 0x5000_0030, 20, 2, 0, [
++        (0, 'Off'), (1, 'Read Only'), (2, 'Read and Write')]),
+     # A/B/X/Y in touch mode (2026-11-06, nds_controls.sv): a game button, the pen, or a gesture drawn
+     # from the cursor; A is the pen and B/X/Y reach the game by default, as before. Named "Touch: A
+     # Button" etc. (2026-11-06); the RTL keeps the SET_A_IN_TOUCH_MODE_* names (TAGS)
+ ] + [(f'Touch: {b} Button', vid, addr, bit, 3, dv, GESTURES)
+      for b, vid, addr, bit, dv in [('A', 11, 0x5000_001C, 6, 1), ('B', 12, 0x5000_0020, 9, 0),
+                                    ('X', 13, 0x5000_0024, 12, 0), ('Y', 14, 0x5000_0028, 15, 0)]]
+-PACKET_BITS = 20
++PACKET_BITS = 22
+ MAX_LABEL = 19   # 18 until "Touch: Cursor Speed" (2026-11-06); the menu showed 19 in #217
+ # RTL names of settings renamed in the menu, so the header's localparams stay put
+ TAGS = {f'Touch: {b} Button': f'{b}_IN_TOUCH_MODE' for b in 'ABXY'} | {'Touch: Cursor Speed': 'CURSOR_SPEED',
