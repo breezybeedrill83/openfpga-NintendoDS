@@ -355,11 +355,10 @@ module core_top #(
     wire save_sel, s_valid;
     wire [31:0] save_rd;
     wire [23:0] s_addr;
-    wire [15:0] save_runs, save_errors;
     nds_save_read #(.BASE_W(SAVE_BASE_W)) save_read (.clk(clk_74a), .reset(rst_74),
         .rq(rq), .rq_id(rq_id), .rq_ack(rq_ack), .words(save_bytes[20:2]),
         .bridge_rd(bridge_rd), .bridge_addr(bridge_addr), .selected(save_sel), .bridge_data(save_rd),
-        .runs(save_runs), .errors(save_errors),
+        .fl(1'b0), .ready(),
         .clk_bus(clk_bus), .reset_bus(rst_bus), .m_valid(s_valid), .m_addr(s_addr),
         .m_ready(c_ready[5]), .m_rvalid(r_valid[5]), .m_rdata(r_data));
     assign c_valid[5] = s_valid, c_write[5] = 1'b0, c_quad[5] = 1'b0;

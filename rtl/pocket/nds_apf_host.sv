@@ -291,6 +291,9 @@ module nds_apf_host #(
     wire [13:0] fslot = FC_RAM != 0 ? fc_slot : fslot_m;
     (* ramstyle = "logic" *) reg [19:0] load_next [0:2];
     wire in_ndt = bridge_addr[31:20] == NDT_WIN[31:20];
+    // the GBA slot's files (nds_gbaslot mode 3): the save (ID 14, up to 132 KiB) and the ROM (ID 13), of which only the
+    // first 512 bytes are kept, at SDRAM bytes 0xC0000 and 0xE1000, between VRAM and the WiFi block's memory
+    wire in_gsave = bridge_addr[31:20] == 12'h740, in_grom = bridge_addr[31:9] == 23'h3B_0000;
     wire in_save = SAVE_POS >= 0 && bridge_addr[31:20] == SAVE_WIN[31:20];
     reg clr_pend = 1;                       // the power-up write of 0 to the tables' magic
     always @(posedge clk) begin
@@ -324,6 +327,10 @@ module nds_apf_host #(
         if (bridge_wr && in_save) begin
             f_wr <= 1;
             f_data <= {1'b0, SAVE_BASE_W + {6'b0, bridge_addr[19:2]}, bridge_wr_data};
+        end
+        if (bridge_wr && (in_gsave || in_grom)) begin
+            f_wr <= 1;
+            f_data <= {1'b0, in_grom ? {17'h00708, bridge_addr[8:2]} : {6'h00, 2'b11, bridge_addr[17:2]}, bridge_wr_data};
         end
         if (bridge_wr && in_fetch) begin
             f_wr <= 1;

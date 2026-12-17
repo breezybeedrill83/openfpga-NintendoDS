@@ -5,22 +5,19 @@
 //
 // The 2D engine draws line n of both engines from the HBlank of DS line n,
 // for up to one DS line (rtl/ds/nds_disp.sv), so line n is complete by the
-// HBlank of line n+1. Every layout's frame starts at DS line 2 with VS, an
+// HBlank of line n+1. A frame starts at DS line 2 with VS, an
 // HS four pixel clocks later and one black lead line (the APF scaler drops
 // the first DE line after VS); the live screen's line m goes out during DS
 // line m+3, from a four-line buffer. A black pad line ends every frame:
 // the scaler needs an even number of DE lines per frame (openfpga-PlayStation
 // EVEN_LINES: with an odd count it leaves part of a top row unwritten, the
 // old red line and the random first-line pixels on #217), and the lead line
-// plus 384 or 192 is odd.
-// Layouts (SELECT+R, docs/archive/plan.md "Controls and screen layouts"):
-//   stacked (default), scaler slot 0, 256 x 384: the top screen goes out live
-//     (DS lines 3-194). The bottom screen's lines are written to SDRAM
-//     (BUF_W, 128 words per line) when they are complete and sent from there
-//     during the vertical blank: 192 short lines of 1,400 clocks (350 pixel
-//     clocks) from DS line 195, then the pad line, ending inside DS line 259. A two-line ring is
-//     fetched one line ahead with 16-byte reads.
-//   top only / bottom only, slot 1, 256 x 192: that screen alone, live.
+// plus 230 is odd.
+// One screen, 256 x 230 (10:9, the Pocket's shape), scaler slot 0: the top screen full width and, under it, the touch
+// screen's buttons, cut from the bottom screen at 1:1 (nds_combine: Pokemon Platinum's battles); or the bottom screen
+// alone when a page of it is up (Bag, party, a double battle's targets, HeartGold's menus) or with flip (SELECT + L or R, and in touch mode). Rows 0-191 (0-143 with
+// the moves up) go out live; the rest are 4,096-clock lines from DS line 195 (147). The bottom screen's lines are
+// written to SDRAM (BUF_W, 128 words per line) when they are complete and read back into a two-line ring.
 // The top screen is engine A if POWCNT1 bit 15 is set, else engine B
 // (taken at DS line 0). In touch mode the cursor is drawn into the bottom
 // screen's pixels as they arrive.
@@ -38,11 +35,7 @@
 module nds_video #(parameter [23:0] BUF_W = 24'h38_0000) (
     input wire clk, reset,
     input wire vid_t,                       // toggles on every clk_vid edge (the output phase)
-    input wire [1:0] layout_in,
-    input wire [1:0] rotation,              // Core Setting "Rotation": 0 off, 1 left, 2 right (scaler slots 2/3
-                                            // stacked, 4/5 one screen: package.py's rotated video.json modes)
-    input wire fill,                        // Core Setting "Aspect Ratio": Fill Screen, single-screen layouts only
-                                            // (slot 6, 10:9); stacked and rotated layouts keep their slots
+    input wire flip,                        // the other screen: the bottom one, or the top one when a page is up
     input wire touch, pen,
     input wire [7:0] cur_x, cur_y,
     // the DS
@@ -64,7 +57,6 @@ module nds_video #(parameter [23:0] BUF_W = 24'h38_0000) (
     input wire r_rvalid,
     input wire [31:0] r_rdata,
     output reg [15:0] underruns = 0,
-    output reg [1:0] layout = 0,
     // video, valid for four clocks each
     output reg [23:0] rgb = 0,
     output reg de = 0, hs = 0, vs = 0
@@ -72,13 +64,17 @@ module nds_video #(parameter [23:0] BUF_W = 24'h38_0000) (
     // ---------------- DS raster (from the DS's own line starts) ----------------
     reg [12:0] hc = 0;                      // clk_sys clocks into the DS line (0..4259)
     reg [8:0] dl = 0;
+    wire [1:0] cb_mode;                     // combined: what the last whole frame showed (nds_combine)
+    wire cb_cmd, cb_sel, cb_ask, cb_no, cb_ball;
+    wire [1:0] cb_kind;
+    reg cb_page = 0, cb_moves = 0;          // ... taken for the frame being drawn (line 0) / sent (line 2)
+    reg cb_page_o = 0, cb_moves_o = 0;
     reg top_a = 0;                          // engine A is the top screen at line 0 (NDS_SWAP_LINE0_MUT: the frame's)
-    reg [1:0] gen_layout = 0;
     always @(posedge clk) begin
         if (line_start) begin hc <= 0; dl <= vcount; end
         else if (hc != 13'h1FFF) hc <= hc + 1'b1;
-        if (line_start && vcount == 0) begin gen_layout <= layout_in; top_a <= swap; end
-        if (line_start && vcount == 2) layout <= gen_layout;
+        if (line_start && vcount == 0) begin top_a <= swap; cb_page <= touch || ((cb_mode == 2'd3) ^ flip); cb_moves <= cb_mode == 2'd2 && !flip; end
+        if (line_start && vcount == 2) begin cb_page_o <= cb_page; cb_moves_o <= cb_moves; end
         if (reset) begin hc <= 0; dl <= 0; end
     end
     assign frame_pulse = line_start && vcount == 0;
@@ -102,7 +98,7 @@ module nds_video #(parameter [23:0] BUF_W = 24'h38_0000) (
 `endif
     always @(posedge clk) if (px_valid && new_px_line) begin sw_line <= px_line; sw_held <= swap; end
     wire bot_px = px_eng == top_l;
-    wire live_eng = gen_layout == 2'd2 ? top_l : !top_l;     // the engine the live screen shows
+    wire live_eng = cb_page ? top_l : !top_l;     // the engine the live screen shows
     // the cursor (2026-11-15): a white cross (arms 5 px) with a 1 px black outline and the
     // centre pixel left transparent; with the pen down the colours swap. The offsets are 9-bit, so
     // the cross stops at the screen's edges (an 8-bit offset wrapped a cursor at x 251-255 onto x 0-4)
@@ -122,7 +118,11 @@ module nds_video #(parameter [23:0] BUF_W = 24'h38_0000) (
     reg [17:0] live [0:1023];
     always @(posedge clk) if (px_valid && px_eng == live_eng) live[{px_line[1:0], px_x}] <= pix;
 
-    // ---------------- stacked: bottom screen to SDRAM ----------------
+    nds_combine combine (.clk(clk), .reset(reset), .en(1'b1), .frame_end(line_start && vcount == 9'd193),
+        .px_valid(px_valid), .bot_px(bot_px), .px_line(px_line), .px_x(px_x), .px_rgb(px_rgb),
+        .mode(cb_mode), .cmd(cb_cmd), .ask(cb_ask), .kind(cb_kind), .sel(cb_sel), .sel_no(cb_no), .ball(cb_ball));
+
+    // ---------------- the bottom screen to SDRAM ----------------
     // two-line stage of RGB565 pairs; a line is written once its x = 255 is in
     reg [31:0] stage [0:255];
     reg [15:0] even_pix = 0;
@@ -146,7 +146,7 @@ module nds_video #(parameter [23:0] BUF_W = 24'h38_0000) (
         if (w_ack) w_req <= 0;
         if (reset) begin w_busy <= 0; w_pend <= 0; w_req <= 0; end
         else begin
-            if (gen_layout == 0 && px_valid && bot_px && px_x == 8'd255) begin
+            if (px_valid && bot_px && px_x == 8'd255) begin
                 if (w_busy) begin w_pend <= 1; w_next <= px_line; end
                 else begin w_busy <= 1; w_line <= px_line; wi <= 0; w_rd <= 1; end
             end
@@ -164,43 +164,57 @@ module nds_video #(parameter [23:0] BUF_W = 24'h38_0000) (
         end
     end
 
-    // ---------------- stacked: bottom screen from SDRAM ----------------
+    // ---------------- the bottom screen from SDRAM ----------------
     reg [31:0] ring [0:255];
-    reg [7:0] f_line = 0, ready_line = 8'hFF;
+    reg [7:0] ready_line = 8'hFF;
     reg [4:0] fq = 0;
     reg [1:0] fw = 0;
     reg fetching = 0;
     reg obuf = 0;
     reg [7:0] k = 0;
-    reg [11:0] lc = 0;                      // clk_sys clocks into a short line (0..1399)
+    reg [11:0] lc = 0;                      // clk_sys clocks into a buffered line (0..4095)
     wire buf_start = obuf && lc == 0;
-    assign r_addr = {BUF_W[23:15], f_line, fq, 2'b00};
+    // combined: each line is put together from up to three source rows (seg: FIGHT, BAG and POKeMON, RUN), a whole
+    // row fetched for each and only the words that show written, to their place in the line (nds_combine_map)
+    reg [1:0] seg = 0;
+    reg [6:0] f_k = 0;                      // combined: the line being fetched
+    wire [7:0] cb_row;
+    wire [6:0] cb_dst;
+    wire cb_we;
+    wire [7:0] last_k = cb_moves_o ? 8'd86 : 8'd38;    // the pad line
+    nds_combine_map cmap (.clk(clk), .ball(cb_ball), .moves(cb_moves_o || cb_ask), .k(f_k[6:0]), .seg(cb_ask && !cb_moves_o ? cb_kind : seg), .word({fq, fw}), .seg_start(r_req && fq == 0), .take(r_rvalid),
+        .row(cb_row), .dst(cb_dst), .we(cb_we));
+    wire cb_begin = line_start && vcount == (cb_moves_o ? 9'd146 : 9'd194);
+    wire cb_fetch = cb_moves_o || (cb_cmd && !cb_page_o);   // neither: black lines, nothing to fetch
+    assign r_addr = {BUF_W[23:15], cb_row, fq, 2'b00};
     always @(posedge clk) begin
         if (r_ack) r_req <= 0;
         if (r_rvalid) begin
-            ring[{f_line[0], fq, fw}] <= r_rdata;
+            if (cb_we) ring[{f_k[0], cb_dst}] <= r_rdata;
             fw <= fw + 1'b1;
             if (fw == 2'd3) begin
-                if (fq == 5'd31) begin fetching <= 0; ready_line <= f_line; end
+                if (fq == 5'd31) begin
+                    if (!cb_moves_o && !cb_ask && seg != 2'd2) begin seg <= seg + 1'b1; fq <= 0; r_req <= 1; end
+                    else begin fetching <= 0; ready_line <= {1'b0, f_k}; end
+                end
                 else begin fq <= fq + 1'b1; r_req <= 1; end
             end
         end
         if (reset) begin fetching <= 0; r_req <= 0; ready_line <= 8'hFF; end
-        else if ((layout == 0 && line_start && vcount == 9'd194) || (buf_start && k < 8'd191)) begin
-            // line 0 before the bottom half starts, then line k+1 while line k shows
-            f_line <= buf_start ? k + 1'b1 : 8'd0; fq <= 0; fw <= 0; fetching <= 1;
+        else if (cb_fetch && (cb_begin || (buf_start && k < last_k - 1'b1))) begin
+            f_k <= buf_start ? k[6:0] + 1'b1 : 7'd0; seg <= 0; fq <= 0; fw <= 0; fetching <= 1;
             r_req <= 1;
         end
-        if (buf_start && k != 8'd192 && (fetching || ready_line != k)) underruns <= underruns + 1'b1;
+        if (buf_start && k != last_k && cb_fetch && (fetching || ready_line != k)) underruns <= underruns + 1'b1;
     end
     always @(posedge clk) begin
         if (reset) begin obuf <= 0; k <= 0; lc <= 0; end
-        else if (layout == 0 && line_start && vcount == 9'd195) begin obuf <= 1; k <= 0; lc <= 0; end
+        else if (line_start && vcount == (cb_moves_o ? 9'd147 : 9'd195)) begin obuf <= 1; k <= 0; lc <= 0; end
         else if (obuf) begin
-            if (lc == 12'd1399) begin
-                lc <= 0;
-                if (k == 8'd192) obuf <= 0; else k <= k + 1'b1;                // 192: the pad line
-            end else lc <= lc + 1'b1;
+            lc <= lc + 1'b1;
+            if (lc == 12'hFFF) begin
+                if (k == last_k) obuf <= 0; else k <= k + 1'b1;                // the last: the pad line
+            end
         end
     end
 
@@ -208,7 +222,7 @@ module nds_video #(parameter [23:0] BUF_W = 24'h38_0000) (
     reg vt_s = 0, vt_d = 0;
     always @(posedge clk) begin vt_s <= vid_t; vt_d <= vt_s; end
     wire ph = vt_s != vt_d;                 // the clock after the one that saw a clk_vid edge
-    wire live_line = dl >= 3 && dl <= 194;
+    wire live_line = dl >= 3 && dl <= (cb_moves_o ? 9'd146 : 9'd194);
     wire [7:0] m = dl[7:0] - 8'd3;
     // the pixel counters' subtractions, two bits wider: their top bits are the 256-pixel DE windows
     // (lc 240..1263, hc 400..1423), so no compares
@@ -229,38 +243,36 @@ module nds_video #(parameter [23:0] BUF_W = 24'h38_0000) (
     // DE line after VS (openfpga-PlayStation LEAD_LINE), and without it the top row was
     // lost and a coloured row showed at the top (#65 green, #72/#87 red)
     wire lead_line = dl == 2;
-    wire pad_line = layout != 0 && dl == 195;           // single layouts; stacked pads with k == 192
-    wire pad_de = pad_line && hc_win;
     wire lead_de = lead_line && hc_win;
-    wire de0 = buf_de || live_de || lead_de || pad_de;
-    wire hs0 = (obuf && lc < 4) || (lead_line ? hc >= 16 && hc < 20 : hc < 4 && (layout != 0 || live_line));
+    wire de0 = buf_de || live_de || lead_de;
+    wire hs0 = (obuf && lc < 4) || (lead_line ? hc >= 16 && hc < 20 : hc < 4 && live_line);
     wire vs0 = lead_line && hc < 4;
-    wire slot0 = (obuf && lc >= 1264 && lc < 1268) || ((live_line || lead_line || pad_line) && hc >= 1424 && hc < 1428);
     reg [31:0] ring_q = 0;
     reg [17:0] live_q = 0;
-    reg de1 = 0, hs1 = 0, vs1 = 0, slot1 = 0, buf1 = 0, buf1s = 0, half1 = 0, lead1 = 0;
-    // the scaler slot word's slot: stacked 0, one screen 1; rotated (2026-10-28: all layouts) stacked
-    wire one = layout != 0 && !buf1s;
-    // 2 (left) and 3 (right), one screen 4 (left) and 5 (right); Fill Screen, one screen unrotated: 6 (the maintainer,
-    // 2026-11-14: two stacked screens can't fill the Pocket, so stacked stays Original)
-    wire [2:0] slot_n = rotation == 2'd1 ? (one ? 3'd4 : 3'd2) : rotation == 2'd2 ? (one ? 3'd5 : 3'd3) :
-                        fill && one ? 3'd6 : {2'b00, one};
+    reg de1 = 0, hs1 = 0, vs1 = 0, buf1 = 0, half1 = 0, lead1 = 0, hl1 = 0;
+    // the combined layout marks a chosen FIGHT itself: the game's own corners round it are not in the cut
+    // (a prompt's chosen button is marked the same way)
+    wire hl = !cb_moves_o && cb_sel && (cb_ask
+        ? (k >= 8'd19) == cb_no && (buf_x < 9'd2 || buf_x > 9'd253 || k < 8'd2 || k == 8'd18 || k == 8'd19 || k == 8'd20 || k == 8'd37)
+        : buf_x < 9'd76 && (buf_x < 9'd2 || buf_x > 9'd73 || k < 8'd2 || k > 8'd35));
     always @(posedge clk) begin
+        hl1 <= hl;
         ring_q <= ring[{k[0], buf_x[7:1]}];
         live_q <= live[{m[1:0], live_x[7:0]}];
-        de1 <= de0; hs1 <= hs0; vs1 <= vs0; slot1 <= slot0; buf1 <= buf_de; buf1s <= obuf; half1 <= buf_x[0];
-        lead1 <= lead_de || pad_de || (buf_de && k == 8'd192);
+        de1 <= de0; hs1 <= hs0; vs1 <= vs0; buf1 <= buf_de; half1 <= buf_x[0];
+        lead1 <= lead_de || (buf_de && (k == last_k || !cb_fetch));
         if (ph) begin
             de <= de1; hs <= hs1; vs <= vs1;
             if (de1) begin
                 if (lead1) rgb <= 24'h0;
+                else if (buf1 && hl1) rgb <= 24'hFFFFFF;
                 else if (buf1) begin
                     reg [15:0] c;
                     c = half1 ? ring_q[31:16] : ring_q[15:0];
                     rgb <= {c[15:11], c[15:13], c[10:5], c[10:9], c[4:0], c[4:2]};
                 end else
                     rgb <= {live_q[5:0], live_q[5:4], live_q[11:6], live_q[11:10], live_q[17:12], live_q[17:16]};
-            end else rgb <= slot1 ? {8'd0, slot_n, 13'b0} : 24'h0;
+            end else rgb <= 24'h0;         // (the scaler slot word too: slot 0, the only one)
         end
     end
 endmodule

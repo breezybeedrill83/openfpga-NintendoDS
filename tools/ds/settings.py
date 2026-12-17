@@ -36,17 +36,7 @@ import sys
 GESTURES = [(0, 'None'), (1, 'Touch'), (2, 'Circle'), (3, 'Big Circle'), (4, 'Swipe Up'),
             (5, 'Swipe Left'), (6, 'Swipe Down'), (7, 'Swipe Right')]
 SETTINGS = [
-    # Rotation (2026-10-28, docs/screen-orientation.md): the stacked layout through the APF scaler's
-    # rotated modes 2 (Left) and 3 (Right) for book-style games
-    ('Screen Rotation', 8, 0x5000_0010, 4, 2, 0, [
-        (0, 'Off'), (1, 'Left'), (2, 'Right')]),
-    # Fill Single Screen (2026-11-14 as "Aspect Ratio: Original / Fill Screen"; a checkbox since 2026-12-01, as
-    # openfpga-PlayStation's "Fill Screen" of 2026-11-29; same id, address and bit, so saved choices carry over): single-screen
-    # layouts only (top only, bottom only) go through video.json mode 6 at the Pocket's 10:9, 16:9 docked. Stacked
-    # keeps its shape (two screens can't fill the Pocket); rotated single screens too (APF has 8 scaler modes: their
-    # two Fill twins don't fit)
-    ('Fill Single Screen', 15, 0x5000_002C, 0, 1, 0, [
-        (0, 'Off'), (1, 'On')]),
+    # (one screen: no Screen Rotation, id 8, nor Fill Single Screen, id 15)
     # the maintainer 2026-11-27: "Screen Toggle" and "Cursor Toggle", named for what they toggle, options Off or the combo (ids, values and
     # defaults unchanged, so saved choices carry over; 0 = the combo on). Screen Toggle 2 bits since 2026-11-27
     # (nds_controls toggle): L3, a docked controller's left stick button, cycles the layouts forward (R3 stays the
@@ -62,18 +52,23 @@ SETTINGS = [
     # ids 3 and 5 were earlier speed sets, so a new id resets saved positions)
     ('Touch: Cursor Speed', 6, 0x5000_0008, 2, 2, 1, [
         (0, 'Slow'), (1, 'Normal'), (2, 'Fast')]),
+    # GBA Slot (nds_gbaslot): the Pocket's cartridge slot as the DS's GBA slot. Off until asked for; Read and
+    # Write lets a game change the cartridge's own save (migration takes the Pokemon off it); Read Only is enough for
+    # dual-slot wild Pokemon. ROM File: the files of data.json's GBA ROM and GBA Save slots
+    ('GBA Slot', 18, 0x5000_0030, 20, 2, 0, [
+        (0, 'Off'), (1, 'Cart: Read Only'), (2, 'Cart: Read + Write'), (3, 'ROM File')]),
     # A/B/X/Y in touch mode (2026-11-06, nds_controls.sv): a game button, the pen, or a gesture drawn
     # from the cursor; A is the pen and B/X/Y reach the game by default, as before. Named "Touch: A
     # Button" etc. (2026-11-06); the RTL keeps the SET_A_IN_TOUCH_MODE_* names (TAGS)
 ] + [(f'Touch: {b} Button', vid, addr, bit, 3, dv, GESTURES)
      for b, vid, addr, bit, dv in [('A', 11, 0x5000_001C, 6, 1), ('B', 12, 0x5000_0020, 9, 0),
                                    ('X', 13, 0x5000_0024, 12, 0), ('Y', 14, 0x5000_0028, 15, 0)]]
-PACKET_BITS = 20
+PACKET_BITS = 22
 MAX_LABEL = 19   # 18 until "Touch: Cursor Speed" (2026-11-06); the menu showed 19 in #217
 # RTL names of settings renamed in the menu, so the header's localparams stay put
 TAGS = {f'Touch: {b} Button': f'{b}_IN_TOUCH_MODE' for b in 'ABXY'} | {'Touch: Cursor Speed': 'CURSOR_SPEED',
-        'Screen Toggle': 'SELECT_LR', 'Cursor Toggle': 'SELECT_ABXY', 'Fill Single Screen': 'ASPECT_RATIO'}
-CHECKS = {15}    # APF 'check' variables (ids): Fill Single Screen
+        'Screen Toggle': 'SELECT_LR', 'Cursor Toggle': 'SELECT_ABXY'}
+CHECKS = set()   # APF 'check' variables (ids)
 
 
 def interact_variables():

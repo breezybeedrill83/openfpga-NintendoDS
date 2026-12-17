@@ -35,7 +35,7 @@ def art(png, size):
     return (ROOT / 'support/pocket-art' / png).with_suffix('.bin').read_bytes()
 
 ROOT = Path(__file__).resolve().parents[2]
-CORE = 'GuardianSoul.NintendoDS'
+CORE = 'breezybeedrill83.NintendoDS'   # a fork's own name: installs beside GuardianSoul's core
 PLATFORM = 'nds'  # the maintainer 2026-11-06: as the other cores (gba, n64); the release's platform
 LOG_FILE = 'nds-log.bin'
 LOG_BYTES = 516                 # rtl/pocket/core_top_ds.sv's log: 128 words + 4 spare
@@ -76,7 +76,7 @@ def main():
     desc = next((a.split('=', 1)[1] for a in sys.argv[3:] if a.startswith('--desc=')),
                 'Nintendo DS (NDS_Pocket Phase 2: CPUs, system, 2D; no 3D or sound yet)')
     if diag:
-        CORE = 'GuardianSoul.NintendoDSDiag'
+        CORE = 'breezybeedrill83.NintendoDSDiag'
     rbf, out = Path(sys.argv[1]), Path(sys.argv[2])
     original = rbf.read_bytes()
     if len(original) < 10000:
@@ -90,6 +90,11 @@ def main():
     core = sd / 'Cores' / CORE
     core.mkdir(parents=True)
     (core / 'bitstream.rbf_r').write_bytes(reversed_rbf)
+    # the Boot ROM slot's image, as sim/pocket_ds/run.py puts it together: the boot ROM, then SERV's firmware at 8 KiB
+    boot, scpu = (ROOT / 'sw/boot/bootrom.bin').read_bytes(), (ROOT / 'sw/scpu/cache.bin').read_bytes()
+    own = sd / 'Assets' / PLATFORM / CORE
+    own.mkdir(parents=True)
+    (own / 'nds_boot.bin').write_bytes(boot.ljust(8192, b'\0') + scpu.ljust(4096, b'\0'))
     (core / 'icon.bin').write_bytes(art('core-icon.png', (36, 36)))
 
     def write(name, value):
@@ -98,10 +103,10 @@ def main():
         'magic': 'APF_VER_1',
         'metadata': {'platform_ids': [PLATFORM], 'shortname': 'NintendoDSDiag' if diag else 'NintendoDS',
                      'description': desc,
-                     'author': 'GuardianSoul', 'url': 'https://github.com/GuardianSoul/openfpga-NintendoDS', 'version': VERSION, 'date_release': '2026-10-23'},
+                     'author': 'breezybeedrill83', 'url': 'https://github.com/breezybeedrill83/openfpga-NintendoDS', 'version': VERSION, 'date_release': '2026-10-23'},
         'framework': {'target_product': 'Analogue Pocket', 'version_required': '1.1',
                       'sleep_supported': False, 'dock': {'supported': True, 'analog_output': False},
-                      'hardware': {'link_port': False, 'cartridge_adapter': -1}},
+                      'hardware': {'link_port': False, 'cartridge_adapter': 0}},
         'cores': [{'name': 'default', 'id': 0, 'filename': 'bitstream.rbf_r'}]}})
     # Slot order matters: the core writes the log's size into data-table word
     # 9 (slot 4) and finds the others by ID.
@@ -128,23 +133,16 @@ def main():
         # last, so no data-table position above moves: the boot ROM image (core_top_ds BOOT_SRAM), shipped in
         # Assets/nds/GuardianSoul.NintendoDS/ (the core's own folder, so Assets/nds/common stays the user's; parameters bit 1 asks for that folder)
         + [{'name': 'Boot ROM', 'id': 12, 'required': True, 'parameters': '0x0A', 'filename': 'nds_boot.bin',
-            'size_exact': 12288, 'address': '0x10300000'}]}})
-    # slot 0: stacked (256 x 384, two 4:3 screens); slot 1: one screen
+            'size_exact': 12288, 'address': '0x10300000'},
+           # the GBA slot's files (GBA Slot: ROM File). The ROM is picked in the menu (bit 0), kept (bit 9), and the
+           # core starts over with it (bit 7); the save is Saves/nds/common/<DS game>.gsv, written back on quit
+           {'name': 'GBA ROM', 'id': 13, 'required': False, 'parameters': '0x289', 'extensions': ['gba'],
+            'size_maximum': '0x2000000', 'address': '0x76000000'},
+           {'name': 'GBA Save', 'id': 14, 'required': False, 'parameters': '0x84', 'nonvolatile': True,
+            'extensions': ['gsv'], 'size_maximum': '0x21000', 'address': '0x74000000'}]}})
+    # nds_video: one screen, square pixels, the Pocket's own 10:9
     write('video.json', {'video': {'magic': 'APF_VER_1', 'scaler_modes': [
-        {'width': 256, 'height': 384, 'aspect_w': 2, 'aspect_h': 3, 'rotation': 0, 'mirror': 0},
-        {'width': 256, 'height': 192, 'aspect_w': 4, 'aspect_h': 3, 'rotation': 0, 'mirror': 0},
-        # rotated for book-style games (Core Setting "Rotation", docs/screen-orientation.md; the maintainer confirmed
-        # 270 = Left, anticlockwise, and 90 = Right on the Pocket): stacked 2 Left, 3 Right; one screen (top
-        # only or bottom only) 4 Left, 5 Right
-        {'width': 256, 'height': 384, 'aspect_w': 2, 'aspect_h': 3, 'rotation': 270, 'mirror': 0},
-        {'width': 256, 'height': 384, 'aspect_w': 2, 'aspect_h': 3, 'rotation': 90, 'mirror': 0},
-        {'width': 256, 'height': 192, 'aspect_w': 4, 'aspect_h': 3, 'rotation': 270, 'mirror': 0},
-        {'width': 256, 'height': 192, 'aspect_w': 4, 'aspect_h': 3, 'rotation': 90, 'mirror': 0},
-        # Core Setting "Aspect Ratio: Fill Screen" (nds_video): top only or bottom only, unrotated, at the Pocket's
-        # own 10:9 and 16:9 docked, as openfpga-PlayStation's Fill modes; stacked and rotated layouts keep their shape
-        # (APF takes 8 modes: 7 is free)
-        {'width': 256, 'height': 192, 'aspect_w': 10, 'aspect_h': 9, 'dock_aspect_w': 16, 'dock_aspect_h': 9,
-         'rotation': 0, 'mirror': 0}]}})
+        {'width': 256, 'height': 230, 'aspect_w': 256, 'aspect_h': 230, 'rotation': 0, 'mirror': 0}]}})
     write('input.json', {'input': {'magic': 'APF_VER_1', 'controllers': [
         {'type': 'default', 'mappings': [
             {'id': 0, 'name': 'A', 'key': 'pad_btn_a'},

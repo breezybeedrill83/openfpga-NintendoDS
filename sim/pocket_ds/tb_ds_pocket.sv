@@ -154,12 +154,14 @@ module tb_ds_pocket;
         for (integer n = 0; n < 100000 && result[31:16] !== 16'h4F4B; n++) read_reg(32'hF800_0000, result);
         if (result[31:16] != 16'h4F4B) $fatal(1, "APF host command %h result %h", command, result);
     endtask
+    reg [31:0] gsv [0:33791], grm [0:1023];       // the GBA slot's files (+gsv= +gsvsize=, +grom=: the ROM's first 4 KiB)
+    integer ssg = 0, ssr = 0;
     task automatic load_slot(input [15:0] id, input [31:0] base, input integer size, input integer which);
         write_reg(32'hF800_0020, {16'b0, id});
         write_reg(32'hF800_0024, size);
         host_command(16'h0082);
         for (integer n = 0; n < size / 4; n++)
-            write_data(base + n*4, which == 0 ? b9[n] : which == 1 ? b7[n] : which == 2 ? fw[n] : which == 4 ? bt[n] : sv[n]);
+            write_data(base + n*4, which == 0 ? b9[n] : which == 1 ? b7[n] : which == 2 ? fw[n] : which == 4 ? bt[n] : which == 5 ? gsv[n] : which == 6 ? grm[n] : sv[n]);
     endtask
     // the ROM cache's target reads (0x0180): by default the fast host (60
     // clocks, then wspace a word), so scene imports release in time.
@@ -217,6 +219,8 @@ module tb_ds_pocket;
         void'($value$plusargs("wspace=%d", wspace));
         if (twspace < 0) twspace = wspace;
         if ($value$plusargs("sav=%s", fname)) begin $readmemh(fname, sv); void'($value$plusargs("savsize=%d", ssv)); end
+        if ($value$plusargs("gsv=%s", fname)) begin $readmemh(fname, gsv); void'($value$plusargs("gsvsize=%d", ssg)); end
+        if ($value$plusargs("grom=%s", fname)) begin $readmemh(fname, grm); ssr = 4096; end
         repeat (400) @(negedge clk_74a);
         write_reg(32'hF800_2000, 32'd1); write_reg(32'hF800_2004, romsize);
         write_reg(32'hF800_2008, 32'd2); write_reg(32'hF800_200C, s9);
@@ -226,6 +230,10 @@ module tb_ds_pocket;
         write_reg(32'hF800_2028, 32'd5); write_reg(32'hF800_202C, 32'd0);
         write_reg(32'hF800_2030, 32'd10); write_reg(32'hF800_2034, ssv);   // the save (docs/saves.md)
         write_reg(32'hF800_2038, 32'd12); write_reg(32'hF800_203C, 32'd12288);   // the boot ROM (package.py: last)
+        write_reg(32'hF800_2040, 32'd13); write_reg(32'hF800_2044, ssr);
+        write_reg(32'hF800_2048, 32'd14); write_reg(32'hF800_204C, ssg);
+        if (ssr) load_slot(16'd13, 32'h7600_0000, ssr, 6);
+        if (ssg) load_slot(16'd14, 32'h7400_0000, ssg, 5);
         if (ssv) load_slot(16'd10, 32'h6000_0000, ssv, 3);
         load_slot(16'd2, 32'h1000_0000, s9, 0);
         load_slot(16'd3, 32'h1010_0000, s7, 1);
@@ -245,6 +253,8 @@ module tb_ds_pocket;
             // +aspect=N: the Core Setting "Aspect Ratio" (0 Original, 1 Fill Screen: slot 6 stacked, 7 one screen)
             if ($value$plusargs("aspect=%d", rot)) write_reg(32'h5000_002C, rot);
             // +gest_a/b/x/y=N: the Core Settings "A/B/X/Y in Touch Mode" (tools/ds/settings.py)
+            // +gbaslot=N: the Core Setting "GBA Slot"
+            if ($value$plusargs("gbaslot=%d", rot)) write_reg(32'h5000_0030, rot);
             if ($value$plusargs("gest_a=%d", rot)) write_reg(32'h5000_001C, rot);
             if ($value$plusargs("gest_b=%d", rot)) write_reg(32'h5000_0020, rot);
             if ($value$plusargs("gest_x=%d", rot)) write_reg(32'h5000_0024, rot);
@@ -961,6 +971,9 @@ module tb_ds_pocket;
             read_reg(32'hF800_2034, size);
             $display("save: size word %0d, %0d bytes loaded", size, ssv);
             win = 32'h6000_0000;
+        end else if (slot == 14) begin          // (the GBA slot's save, +gsvout=FILE)
+            read_reg(32'hF800_204C, size);
+            win = 32'h7400_0000;
         end else begin
             integer w;
             w = 32'h2_0000;
@@ -985,7 +998,7 @@ module tb_ds_pocket;
             end
         end
         $fclose(fd);
-        $display("%0s: exported %0d bytes, reader errors %0d, runs %0d", slot == 10 ? "save" : "diag", size, dut.save_read.errors, dut.save_read.runs);
+        $display("%0s: exported %0d bytes", slot == 10 ? "save" : "diag", size);
     endtask
 
     // +busprof: ARM9 fabric requests by region (b9_addr[27:24]) and kind: count, request->ack clocks, ack->next
@@ -1072,6 +1085,13 @@ module tb_ds_pocket;
             stop_serving = 1;
             wait (!serving);
             save_quit(path);
+        end
+        if ($value$plusargs("gsvout=%s", fname)) begin
+            string path;
+            path = $sformatf("%0s", fname);
+            stop_serving = 1;
+            wait (!serving);
+            save_quit(path, 14);
         end
         if ($value$plusargs("diagout=%s", fname)) begin
             string path;

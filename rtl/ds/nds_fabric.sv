@@ -98,11 +98,20 @@ module nds_fabric #(
     // main RAM) is read and written in one grant: a read that ends in S_DONE hands over to the unit's write there
     // (16-bit: the half read, both lanes; the destination's half enabled) and dm_ack comes once, with the write.
     // The 32-bit main-RAM units keep their earlier handoffs (a line hit in S_GO, the fill's last beat). 0: as before
-    parameter integer DMA_UALL = 0
+    parameter integer DMA_UALL = 0,
+    // 1: accesses to the GBA slot go out on gs_* and wait for gs_done (nds_gbaslot); 0: the slot is empty
+    parameter integer GBA_SLOT = 0
 ) (
     input  logic        clk,
     input  logic        rst,
     input  logic [1:0]  wramcnt,
+    output wire         gs_req,         // GBA_SLOT: held, with the access on gs_*, until gs_done
+    output wire         gs_we,
+    output wire  [25:0] gs_addr,
+    output wire  [3:0]  gs_be,
+    output wire  [31:0] gs_wdata,
+    input  wire         gs_done,
+    input  wire  [31:0] gs_q,
     input  logic        pb_busy,        // the ARM7 data side has the RAMs' port B this cycle
     // DMA (nds_sys)
     input  logic        dm_req,
@@ -290,6 +299,9 @@ module nds_fabric #(
             endcase
         end
     end
+
+    assign gs_req = GBA_SLOT != 0 && st == S_GO && tgt == T_GBA;
+    assign gs_we = we, gs_addr = addr[25:0], gs_be = be, gs_wdata = wdata;
 
     // byte writes by the ARM9 to palette, VRAM and OAM are ignored
     wire byte_w   = be == 4'b0001 || be == 4'b0010 || be == 4'b0100 || be == 4'b1000;
@@ -646,7 +658,8 @@ module nds_fabric #(
                           else if (!gx_hold && !pk_hold && io_go2) st <= S_WAIT;
                     T_VRAM: st <= drop_w9 ? S_DONE : S_WAIT;
                     // the empty slot reads all ones, whichever CPU EXMEMCNT gives it (docs/ds-rules.md)
-                    T_GBA: begin rdata <= 32'hFFFF_FFFF; st <= S_DONE; end
+                    T_GBA: if (GBA_SLOT == 0) begin rdata <= 32'hFFFF_FFFF; st <= S_DONE; end
+                           else if (gs_done) begin rdata <= gs_q; st <= S_DONE; end
                     default: begin rdata <= 32'd0; st <= S_DONE; end
                 endcase
             end

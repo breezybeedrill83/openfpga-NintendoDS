@@ -12,7 +12,9 @@
 // Evil's option screen while walking, 2026-10-17), and Select
 // held alone longer than the hold window passes through (combos then end
 // until Select is released). With every combo disabled, Select passes
-// straight through. A docked controller's own L2/R2/L3/R3 bits pass through
+// straight through. START with it is no combo either: everything then reaches
+// the game until Select is released (the games' own L+R+START+SELECT soft
+// reset, whatever the order the four go down or up in). A docked controller's own L2/R2/L3/R3 bits pass through
 // (docked[] carries them alone). Button levels are independent bits,
 // synchronized into the free-running CPU clock as in psx_pocket_pad;
 // combo_enable must already be in clk1x. dpad_combo_enable does the same for
@@ -40,7 +42,8 @@ module psx_pocket_pad #(
     wire select=keys_cpu[SELECT];
     wire brush=timer<(64'd1<<BRUSH_BITS); // Select held shorter than the brush window
     wire enabled=|combo_enable|dpad_combo_enable;
-    wire modifier=select&!passed&enabled;
+    wire start=keys_cpu[15];
+    wire modifier=select&!passed&!start&enabled;
     wire [5:0] keys={keys_cpu[B],keys_cpu[X],keys_cpu[A],keys_cpu[Y],keys_cpu[R1],keys_cpu[L1]};
     wire combo_key=|(keys&combo_enable)|(|keys_cpu[3:0]&dpad_combo_enable);
     wire [5:0] held_back=combo_enable&{6{modifier}};
@@ -53,6 +56,7 @@ module psx_pocket_pad #(
                 combo<=0;passed<=0;tap<=0;timer<=0;
             end else if(select) begin
                 if(combo_key&!passed) combo<=1;
+                if(start) passed<=1;
                 if(!combo&!combo_key&!passed&tick) begin
                     timer<=timer+1'b1;
                     if(&timer) passed<=1;
@@ -82,6 +86,6 @@ module psx_pocket_pad #(
     assign buttons[R2]=keys_cpu[R2]|combos[1];
     assign buttons[L3]=keys_cpu[L3]|combos[2];
     assign buttons[R3]=keys_cpu[R3]|combos[3];
-    assign buttons[SELECT]=enabled ? select&passed|tap : select;
+    assign buttons[SELECT]=enabled ? select&(passed|start)|tap : select;
     assign buttons[15]=keys_cpu[15];
 endmodule

@@ -170,6 +170,7 @@ module nds_top #(
     parameter integer MR_BLOCK = 1,  // 1: the ARM9's 32-byte main-RAM blocks (mr_n8/mr_wnext; nds_fabric); on with 3D off (KH speed set)
     parameter integer A7_IO = 0,     // 1: an ARM7 request goes before an ARM9 DMA unit (nds_fabric A7_IO; the DS's ARM7 bus)
     parameter integer DMA_FILL1 = 0, // 1: a DMA run from a fill word reads it once (sys_dma FILL1)
+    parameter integer GBA_SLOT = 0,  // 1: the GBA slot's accesses on gs_* (rtl/pocket/nds_gbaslot.sv); 0: an empty slot
     parameter integer DMA_UALL = 0,  // 1 (with DMA_UNIT): every ARM9 unit with a DS route in one fabric grant (plan-next 16.15)
     parameter integer VR_RFIX = 0,   // nds_vram VR_RFIX: bit 0 address-checked line invalidation, bit 1 reads wait on pr_hit
     parameter integer DMA_UNIT = 0,  // 1: an ARM9 DMA unit from main RAM is one fabric request (sys_dma FAST, nds_fabric DMA_FAST)
@@ -326,6 +327,18 @@ module nds_top #(
     output logic [3:0]  mon_be,
     output logic [31:0] mon_wdata,
     output logic        stat_late,
+    input  wire         gm_req, gm_we,  // GBA_SLOT: the slot's files in the VRAM port's window (nds_gbaslot m_*)
+    input  wire  [20:2] gm_addr,
+    input  wire  [3:0]  gm_be,
+    input  wire  [31:0] gm_wdata,
+    output wire         gm_ack,
+    output wire  [31:0] gm_rdata,
+    output wire         gs_req, gs_we,  // GBA_SLOT (nds_fabric)
+    output wire  [25:0] gs_addr,
+    output wire  [3:0]  gs_be,
+    output wire  [31:0] gs_wdata,
+    input  wire         gs_done,
+    input  wire  [31:0] gs_q,
     output logic        hurry2d,        // nds_disp HURRY_AT (G2D_HURRY): the 2D engine's VRAM blocks are urgent
     output logic        rg_wlast,       // nds_gpu3d rg_wlast
     output logic        rg_hurry,       // nds_g3d_ring RH_AT (G3D_RH_AT): the ring's read is urgent
@@ -695,7 +708,8 @@ module nds_top #(
     logic [7:0] io_tmr_oh;               // timer writes, decoded by the fabric on its grant edge
     logic io_cart_hit;
     logic [2:0] io_cart_reg;
-    nds_fabric #(.A9_CWF((A9_OPT >> 30) & 1), .MR_BLOCK(MR_BLOCK), .BOOT_SRAM(BOOT_SRAM), .OAM_SHARE(OAM_SHARE), .A7_IO(A7_IO), .DMA_FAST(DMA_UNIT != 0), .DMA_RA(DMA_RA), .DMA_B8(DMA_B8), .DMA_PACE(DMA_PACE), .DMA_PACE_GX(DMA_PACE_GX), .DMA_GX(GPU3D != 0 ? DMA_GX : 0), .DMA_PW(DMA_PW), .PO_WD(PO_WD), .DMA_IOF(DMA_IOF), .GX_REL(GX_REL), .DMA_PMM(DMA_PMM), .A7_FIRST(A7_FIRST), .DMA_UALL(DMA_UNIT != 0 && DMA_UALL != 0 ? 1 : 0)) u_fab (.clk, .rst, .wramcnt, .pb_busy(use_d),
+    nds_fabric #(.GBA_SLOT(GBA_SLOT), .A9_CWF((A9_OPT >> 30) & 1), .MR_BLOCK(MR_BLOCK), .BOOT_SRAM(BOOT_SRAM), .OAM_SHARE(OAM_SHARE), .A7_IO(A7_IO), .DMA_FAST(DMA_UNIT != 0), .DMA_RA(DMA_RA), .DMA_B8(DMA_B8), .DMA_PACE(DMA_PACE), .DMA_PACE_GX(DMA_PACE_GX), .DMA_GX(GPU3D != 0 ? DMA_GX : 0), .DMA_PW(DMA_PW), .PO_WD(PO_WD), .DMA_IOF(DMA_IOF), .GX_REL(GX_REL), .DMA_PMM(DMA_PMM), .A7_FIRST(A7_FIRST), .DMA_UALL(DMA_UNIT != 0 && DMA_UALL != 0 ? 1 : 0)) u_fab (.clk, .rst, .wramcnt, .pb_busy(use_d),
+        .gs_req, .gs_we, .gs_addr, .gs_be, .gs_wdata, .gs_done, .gs_q,
         .dm_req, .dm_we, .dm_cpu, .dm_size32, .dm_addr, .dm_src, .dm_unit, .dm_more, .dm_dst, .dx_valid, .dx_ready, .dx_idle, .dm_wdata, .dm_ack, .dm_rdata,
         .a9_req(b9_req && !(DMA9_RUN != 0 && dma_busy[0])), .a9_we(b9_we), .a9_addr(b9_addr), .a9_be(b9_be), .a9_tmr(b9_tmr), .a9_wdata(b9_wdata),
         .a9_ack(b9_ack), .a9_rdata(b9_rdata), .a9_n8(b9_n8), .a9_rvalid(b9_rvalid), .a9_wnext(b9_wnext),
@@ -940,25 +954,28 @@ module nds_top #(
     logic        sv_req, sv_we, sv_ack;
     logic [19:2] sv_addr;
     // nds_vram's lowest-priority port: the cart's save memory (VRAM-port 0x100000+)
-    // and the WiFi block's memory, one owner from grant to ack
+    // and the WiFi block's memory, and the GBA slot's files, one owner from grant to ack
     logic        wm_req, wm_we, wm_ack;
     logic [20:2] wm_addr;
     logic [3:0]  wm_be;
     logic [31:0] wm_wdata;
-    logic        vs_busy, vs_wifi, vs_ack;
+    logic        vs_busy, vs_wifi, vs_gba, vs_ack;
     logic [31:0] vs_rdata;
     always_ff @(posedge clk)
-        if (rst) begin vs_busy <= 1'b0; vs_wifi <= 1'b0; end
+        if (rst) begin vs_busy <= 1'b0; vs_wifi <= 1'b0; vs_gba <= 1'b0; end
         else if (!vs_busy) begin
+            vs_gba <= 1'b0;
             if (sv_req) begin vs_busy <= 1'b1; vs_wifi <= 1'b0; end
             else if (wm_req) begin vs_busy <= 1'b1; vs_wifi <= 1'b1; end
+            else if (GBA_SLOT != 0 && gm_req && !gm_ack) begin vs_busy <= 1'b1; vs_wifi <= 1'b0; vs_gba <= 1'b1; end
         end else if (vs_ack) vs_busy <= 1'b0;
-    wire         vs_req   = vs_busy && (vs_wifi ? wm_req : sv_req);
-    wire         vs_we    = vs_wifi ? wm_we : sv_we;
-    wire  [20:2] vs_addr  = vs_wifi ? wm_addr : {1'b1, sv_addr};
-    wire  [3:0]  vs_be    = vs_wifi ? wm_be : sv_be;
-    wire  [31:0] vs_wdata = vs_wifi ? wm_wdata : sv_wdata;
-    assign sv_ack = vs_ack && !vs_wifi, wm_ack = vs_ack && vs_wifi, sv_rdata = vs_rdata;
+    wire         vs_req   = vs_busy && (vs_gba ? gm_req : vs_wifi ? wm_req : sv_req);
+    wire         vs_we    = vs_gba ? gm_we : vs_wifi ? wm_we : sv_we;
+    wire  [20:2] vs_addr  = vs_gba ? gm_addr : vs_wifi ? wm_addr : {1'b1, sv_addr};
+    wire  [3:0]  vs_be    = vs_gba ? gm_be : vs_wifi ? wm_be : sv_be;
+    wire  [31:0] vs_wdata = vs_gba ? gm_wdata : vs_wifi ? wm_wdata : sv_wdata;
+    assign gm_ack = vs_ack && vs_gba, gm_rdata = vs_rdata;
+    assign sv_ack = vs_ack && !vs_wifi && !vs_gba, wm_ack = vs_ack && vs_wifi, sv_rdata = vs_rdata;
     logic [3:0]  sv_be;
     logic [31:0] sv_wdata, sv_rdata;
     assign save_type = bootctl[6:4];

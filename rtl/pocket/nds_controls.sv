@@ -84,7 +84,7 @@ module nds_controls #(
     input wire [1:0] rotation,              // Screen Rotation: 0 off, 1 left, 2 right
     input wire [1:0] layout_set,            // Screen Layout
     input wire set_new,                     // pulse: the settings above changed
-    output reg [1:0] layout = 0,            // 0 stacked, 1 top only, 2 bottom only
+    output wire [1:0] layout,               // 3 one screen (combined), 2 the bottom screen (SELECT + L or R, each way)
     output wire touch,                      // touch mode, in effect (not in top only)
     output wire cursor,                     // draw the cursor
     output wire pen,
@@ -102,7 +102,9 @@ module nds_controls #(
     output wire [13:0] io_set               // read 2's bits 31:18 once the cache is ready
 );
     localparam UP = 0, DOWN = 1, LEFT = 2, RIGHT = 3, R3 = 13;
-    wire top_only = layout == 2'd1;
+    reg flip = 0;
+    assign layout = {1'b1, !flip};
+    wire top_only = 1'b0;                   // (both show the touch screen: one screen turns to it in touch mode)
     wire [15:0] buttons;
     wire [5:0] combos;
     wire [3:0] docked;
@@ -137,17 +139,16 @@ module nds_controls #(
     reg l3_d = 0;
     wire l3_up = toggle == 2'd2 && docked[2] && !l3_d;
     always @(posedge clk) l3_d <= docked[2];
-    reg [1:0] layout_q = 0;                 // the menu's layout last applied
     wire touch_up = c_touch && !combo_d[0] && !touch_on;    // touch mode switched on (the cursor's idle count resets)
     always @(posedge clk) begin
         combo_d <= {c_prev, c_next, c_touch};
         if (reset) begin
-            layout <= 0; layout_q <= 0; touch_on <= 0;
+            flip <= 0; touch_on <= 0;
         end else begin
-            if (set_new) layout_q <= layout_set;
-            if (set_new && layout_set != layout_q) layout <= layout_set == 2'd3 ? 2'd0 : layout_set;
-            else if ((c_next && !combo_d[1]) || l3_up) layout <= layout == 2'd2 ? 2'd0 : layout + 1'b1;
-            else if (c_prev && !combo_d[2]) layout <= layout == 2'd0 ? 2'd2 : layout - 1'b1;
+            // (L and R together cancel out, as one after the other does, and START, which ends the combos, undoes the one
+            // it finds held: the games' L+R+START+SELECT leaves the view as it was)
+            if (((c_next && !combo_d[1]) != (c_prev && !combo_d[2])) || l3_up || (buttons[15] && combo_d[1] != combo_d[2]))
+                flip <= !flip;
             if (c_touch && !combo_d[0]) touch_on <= !touch_on;
         end
     end

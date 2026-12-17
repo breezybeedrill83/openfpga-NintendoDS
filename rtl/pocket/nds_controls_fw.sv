@@ -69,9 +69,9 @@ module nds_controls_fw (
         if (x_we && x_addr == 4'd1) begin cur_y <= x_wdata[15:8]; cur_x <= x_wdata[7:0]; end
         cmb_d <= {c_prev, c_next, c_touch};
         if (set_new) layout_q <= layout_set;
-        if (set_new && layout_set != layout_q) layout <= layout_set == 2'd3 ? 2'd0 : layout_set;
-        else if (c_next && !cmb_d[1]) layout <= layout == 2'd2 ? 2'd0 : layout + 1'b1;
-        else if (c_prev && !cmb_d[2]) layout <= layout == 2'd0 ? 2'd2 : layout - 1'b1;
+        if (set_new && layout_set != layout_q) layout <= layout_set;
+        else if (c_next && !cmb_d[1]) layout <= layout + 1'b1;
+        else if (c_prev && !cmb_d[2]) layout <= layout - 1'b1;
         if (c_touch && !cmb_d[0]) begin
             touch_on <= !touch_on;
             if (!touch_on) touch_started <= 1;
