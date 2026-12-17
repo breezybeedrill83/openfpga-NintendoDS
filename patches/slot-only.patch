@@ -1,0 +1,1129 @@
+diff --git a/rtl/ds/nds_fabric.sv b/rtl/ds/nds_fabric.sv
+index d410e56..6eff6ed 100644
+--- a/rtl/ds/nds_fabric.sv
++++ b/rtl/ds/nds_fabric.sv
+@@ -98,11 +98,20 @@ module nds_fabric #(
+     // main RAM) is read and written in one grant: a read that ends in S_DONE hands over to the unit's write there
+     // (16-bit: the half read, both lanes; the destination's half enabled) and dm_ack comes once, with the write.
+     // The 32-bit main-RAM units keep their earlier handoffs (a line hit in S_GO, the fill's last beat). 0: as before
+-    parameter integer DMA_UALL = 0
++    parameter integer DMA_UALL = 0,
++    // 1: accesses to the GBA slot go out on gs_* and wait for gs_done (nds_gbaslot); 0: the slot is empty
++    parameter integer GBA_SLOT = 0
+ ) (
+     input  logic        clk,
+     input  logic        rst,
+     input  logic [1:0]  wramcnt,
++    output wire         gs_req,         // GBA_SLOT: held, with the access on gs_*, until gs_done
++    output wire         gs_we,
++    output wire  [25:0] gs_addr,
++    output wire  [3:0]  gs_be,
++    output wire  [31:0] gs_wdata,
++    input  wire         gs_done,
++    input  wire  [31:0] gs_q,
+     input  logic        pb_busy,        // the ARM7 data side has the RAMs' port B this cycle
+     // DMA (nds_sys)
+     input  logic        dm_req,
+@@ -291,6 +300,9 @@ module nds_fabric #(
+         end
+     end
+ 
++    assign gs_req = GBA_SLOT != 0 && st == S_GO && tgt == T_GBA;
++    assign gs_we = we, gs_addr = addr[25:0], gs_be = be, gs_wdata = wdata;
++
+     // byte writes by the ARM9 to palette, VRAM and OAM are ignored
+     wire byte_w   = be == 4'b0001 || be == 4'b0010 || be == 4'b0100 || be == 4'b1000;
+     wire drop_w9  = we && !cpu && mst != 2'd0 && byte_w && (tgt == T_PAL || tgt == T_OAM || tgt == T_VRAM);
+@@ -646,7 +658,8 @@ module nds_fabric #(
+                           else if (!gx_hold && !pk_hold && io_go2) st <= S_WAIT;
+                     T_VRAM: st <= drop_w9 ? S_DONE : S_WAIT;
+                     // the empty slot reads all ones, whichever CPU EXMEMCNT gives it (docs/ds-rules.md)
+-                    T_GBA: begin rdata <= 32'hFFFF_FFFF; st <= S_DONE; end
++                    T_GBA: if (GBA_SLOT == 0) begin rdata <= 32'hFFFF_FFFF; st <= S_DONE; end
++                           else if (gs_done) begin rdata <= gs_q; st <= S_DONE; end
+                     default: begin rdata <= 32'd0; st <= S_DONE; end
+                 endcase
+             end
+diff --git a/rtl/ds/nds_top.sv b/rtl/ds/nds_top.sv
+index 6a21b3a..d4af7ea 100644
+--- a/rtl/ds/nds_top.sv
++++ b/rtl/ds/nds_top.sv
+@@ -170,6 +170,7 @@ module nds_top #(
+     parameter integer MR_BLOCK = 1,  // 1: the ARM9's 32-byte main-RAM blocks (mr_n8/mr_wnext; nds_fabric); on with 3D off (KH speed set)
+     parameter integer A7_IO = 0,     // 1: an ARM7 request goes before an ARM9 DMA unit (nds_fabric A7_IO; the DS's ARM7 bus)
+     parameter integer DMA_FILL1 = 0, // 1: a DMA run from a fill word reads it once (sys_dma FILL1)
++    parameter integer GBA_SLOT = 0,  // 1: the GBA slot's accesses on gs_* (rtl/pocket/nds_gbaslot.sv); 0: an empty slot
+     parameter integer DMA_UALL = 0,  // 1 (with DMA_UNIT): every ARM9 unit with a DS route in one fabric grant (plan-next 16.15)
+     parameter integer VR_RFIX = 0,   // nds_vram VR_RFIX: bit 0 address-checked line invalidation, bit 1 reads wait on pr_hit
+     parameter integer DMA_UNIT = 0,  // 1: an ARM9 DMA unit from main RAM is one fabric request (sys_dma FAST, nds_fabric DMA_FAST)
+@@ -326,6 +327,18 @@ module nds_top #(
+     output logic [3:0]  mon_be,
+     output logic [31:0] mon_wdata,
+     output logic        stat_late,
++    input  wire         gm_req, gm_we,  // GBA_SLOT: the slot's files in the VRAM port's window (nds_gbaslot m_*)
++    input  wire  [20:2] gm_addr,
++    input  wire  [3:0]  gm_be,
++    input  wire  [31:0] gm_wdata,
++    output wire         gm_ack,
++    output wire  [31:0] gm_rdata,
++    output wire         gs_req, gs_we,  // GBA_SLOT (nds_fabric)
++    output wire  [25:0] gs_addr,
++    output wire  [3:0]  gs_be,
++    output wire  [31:0] gs_wdata,
++    input  wire         gs_done,
++    input  wire  [31:0] gs_q,
+     output logic        hurry2d,        // nds_disp HURRY_AT (G2D_HURRY): the 2D engine's VRAM blocks are urgent
+     output logic        rg_wlast,       // nds_gpu3d rg_wlast
+     output logic        rg_hurry,       // nds_g3d_ring RH_AT (G3D_RH_AT): the ring's read is urgent
+@@ -695,7 +708,8 @@ module nds_top #(
+     logic [7:0] io_tmr_oh;               // timer writes, decoded by the fabric on its grant edge
+     logic io_cart_hit;
+     logic [2:0] io_cart_reg;
+-    nds_fabric #(.A9_CWF((A9_OPT >> 30) & 1), .MR_BLOCK(MR_BLOCK), .BOOT_SRAM(BOOT_SRAM), .OAM_SHARE(OAM_SHARE), .A7_IO(A7_IO), .DMA_FAST(DMA_UNIT != 0), .DMA_RA(DMA_RA), .DMA_B8(DMA_B8), .DMA_PACE(DMA_PACE), .DMA_PACE_GX(DMA_PACE_GX), .DMA_GX(GPU3D != 0 ? DMA_GX : 0), .DMA_PW(DMA_PW), .PO_WD(PO_WD), .DMA_IOF(DMA_IOF), .GX_REL(GX_REL), .DMA_PMM(DMA_PMM), .A7_FIRST(A7_FIRST), .DMA_UALL(DMA_UNIT != 0 && DMA_UALL != 0 ? 1 : 0)) u_fab (.clk, .rst, .wramcnt, .pb_busy(use_d),
++    nds_fabric #(.GBA_SLOT(GBA_SLOT), .A9_CWF((A9_OPT >> 30) & 1), .MR_BLOCK(MR_BLOCK), .BOOT_SRAM(BOOT_SRAM), .OAM_SHARE(OAM_SHARE), .A7_IO(A7_IO), .DMA_FAST(DMA_UNIT != 0), .DMA_RA(DMA_RA), .DMA_B8(DMA_B8), .DMA_PACE(DMA_PACE), .DMA_PACE_GX(DMA_PACE_GX), .DMA_GX(GPU3D != 0 ? DMA_GX : 0), .DMA_PW(DMA_PW), .PO_WD(PO_WD), .DMA_IOF(DMA_IOF), .GX_REL(GX_REL), .DMA_PMM(DMA_PMM), .A7_FIRST(A7_FIRST), .DMA_UALL(DMA_UNIT != 0 && DMA_UALL != 0 ? 1 : 0)) u_fab (.clk, .rst, .wramcnt, .pb_busy(use_d),
++        .gs_req, .gs_we, .gs_addr, .gs_be, .gs_wdata, .gs_done, .gs_q,
+         .dm_req, .dm_we, .dm_cpu, .dm_size32, .dm_addr, .dm_src, .dm_unit, .dm_more, .dm_dst, .dx_valid, .dx_ready, .dx_idle, .dm_wdata, .dm_ack, .dm_rdata,
+         .a9_req(b9_req && !(DMA9_RUN != 0 && dma_busy[0])), .a9_we(b9_we), .a9_addr(b9_addr), .a9_be(b9_be), .a9_tmr(b9_tmr), .a9_wdata(b9_wdata),
+         .a9_ack(b9_ack), .a9_rdata(b9_rdata), .a9_n8(b9_n8), .a9_rvalid(b9_rvalid), .a9_wnext(b9_wnext),
+@@ -940,25 +954,28 @@ module nds_top #(
+     logic        sv_req, sv_we, sv_ack;
+     logic [19:2] sv_addr;
+     // nds_vram's lowest-priority port: the cart's save memory (VRAM-port 0x100000+)
+-    // and the WiFi block's memory, one owner from grant to ack
++    // and the WiFi block's memory, and the GBA slot's files, one owner from grant to ack
+     logic        wm_req, wm_we, wm_ack;
+     logic [20:2] wm_addr;
+     logic [3:0]  wm_be;
+     logic [31:0] wm_wdata;
+-    logic        vs_busy, vs_wifi, vs_ack;
++    logic        vs_busy, vs_wifi, vs_gba, vs_ack;
+     logic [31:0] vs_rdata;
+     always_ff @(posedge clk)
+-        if (rst) begin vs_busy <= 1'b0; vs_wifi <= 1'b0; end
++        if (rst) begin vs_busy <= 1'b0; vs_wifi <= 1'b0; vs_gba <= 1'b0; end
+         else if (!vs_busy) begin
++            vs_gba <= 1'b0;
+             if (sv_req) begin vs_busy <= 1'b1; vs_wifi <= 1'b0; end
+             else if (wm_req) begin vs_busy <= 1'b1; vs_wifi <= 1'b1; end
++            else if (GBA_SLOT != 0 && gm_req && !gm_ack) begin vs_busy <= 1'b1; vs_wifi <= 1'b0; vs_gba <= 1'b1; end
+         end else if (vs_ack) vs_busy <= 1'b0;
+-    wire         vs_req   = vs_busy && (vs_wifi ? wm_req : sv_req);
+-    wire         vs_we    = vs_wifi ? wm_we : sv_we;
+-    wire  [20:2] vs_addr  = vs_wifi ? wm_addr : {1'b1, sv_addr};
+-    wire  [3:0]  vs_be    = vs_wifi ? wm_be : sv_be;
+-    wire  [31:0] vs_wdata = vs_wifi ? wm_wdata : sv_wdata;
+-    assign sv_ack = vs_ack && !vs_wifi, wm_ack = vs_ack && vs_wifi, sv_rdata = vs_rdata;
++    wire         vs_req   = vs_busy && (vs_gba ? gm_req : vs_wifi ? wm_req : sv_req);
++    wire         vs_we    = vs_gba ? gm_we : vs_wifi ? wm_we : sv_we;
++    wire  [20:2] vs_addr  = vs_gba ? gm_addr : vs_wifi ? wm_addr : {1'b1, sv_addr};
++    wire  [3:0]  vs_be    = vs_gba ? gm_be : vs_wifi ? wm_be : sv_be;
++    wire  [31:0] vs_wdata = vs_gba ? gm_wdata : vs_wifi ? wm_wdata : sv_wdata;
++    assign gm_ack = vs_ack && vs_gba, gm_rdata = vs_rdata;
++    assign sv_ack = vs_ack && !vs_wifi && !vs_gba, wm_ack = vs_ack && vs_wifi, sv_rdata = vs_rdata;
+     logic [3:0]  sv_be;
+     logic [31:0] sv_wdata, sv_rdata;
+     assign save_type = bootctl[6:4];
+diff --git a/rtl/pocket/core_top_ds.sv b/rtl/pocket/core_top_ds.sv
+index ca04b40..5ab956b 100644
+--- a/rtl/pocket/core_top_ds.sv
++++ b/rtl/pocket/core_top_ds.sv
+@@ -315,10 +315,15 @@ module core_top #(
+     input wire [15:0] cont4_trig
+ );
+     assign port_ir_tx = 0, port_ir_rx_disable = 1;
+-    assign cart_tran_bank1 = 8'bz, cart_tran_bank2 = 8'bz, cart_tran_bank3 = 8'bz;
+-    assign cart_tran_bank1_dir = 0, cart_tran_bank2_dir = 0, cart_tran_bank3_dir = 0;
+-    assign cart_tran_bank0 = 4'hf, cart_tran_bank0_dir = 1;
+-    assign cart_tran_pin30 = 1'bz, cart_tran_pin30_dir = 0, cart_pin30_pwroff_reset = 0;
++    // the cartridge slot: the DS's GBA slot (nds_gbaslot); off, the pins are as the template leaves them
++    wire gs_on, gs_ad_dir, gs_ad_oe, gs_hi_dir, gs_hi_oe, gs_cs_n, gs_cs2_n, gs_rd_n, gs_wr_n;
++    wire [15:0] gs_ad;
++    wire [7:0] gs_hi;
++    assign cart_tran_bank1 = gs_hi_oe ? gs_hi : 8'bz, cart_tran_bank1_dir = gs_hi_dir;
++    assign cart_tran_bank2 = gs_ad_oe ? gs_ad[15:8] : 8'bz, cart_tran_bank2_dir = gs_ad_dir;
++    assign cart_tran_bank3 = gs_ad_oe ? gs_ad[7:0] : 8'bz, cart_tran_bank3_dir = gs_ad_dir;
++    assign cart_tran_bank0 = {!gs_on, gs_wr_n, gs_rd_n, gs_cs_n}, cart_tran_bank0_dir = 1;
++    assign cart_tran_pin30 = gs_on ? gs_cs2_n : 1'bz, cart_tran_pin30_dir = gs_on, cart_pin30_pwroff_reset = gs_on;
+     assign cart_tran_pin31 = 1'bz, cart_tran_pin31_dir = 0;
+     assign port_tran_si = 1'bz, port_tran_so = 1'bz, port_tran_sck = 1'bz, port_tran_sd = 1'bz;
+     assign port_tran_si_dir = 0, port_tran_so_dir = 0, port_tran_sck_dir = 0, port_tran_sd_dir = 0;
+@@ -660,6 +665,7 @@ module core_top #(
+                 SET_SELECT_ABXY_IDX:   set_a[SET_SELECT_ABXY_BIT +: SET_SELECT_ABXY_W] <= set_v(SET_SELECT_ABXY_W);
+                 SET_CURSOR_SPEED_IDX:  set_a[SET_CURSOR_SPEED_BIT +: SET_CURSOR_SPEED_W] <= set_v(SET_CURSOR_SPEED_W);
+                 SET_SCREEN_ROTATION_IDX: set_a[SET_SCREEN_ROTATION_BIT +: SET_SCREEN_ROTATION_W] <= set_v(SET_SCREEN_ROTATION_W);
++                SET_GBA_SLOT_IDX: set_a[SET_GBA_SLOT_BIT +: SET_GBA_SLOT_W] <= set_v(SET_GBA_SLOT_W);
+                 SET_ASPECT_RATIO_IDX:  set_a[SET_ASPECT_RATIO_BIT +: SET_ASPECT_RATIO_W] <= set_v(SET_ASPECT_RATIO_W);
+                 SET_A_IN_TOUCH_MODE_IDX: set_a[SET_A_IN_TOUCH_MODE_BIT +: SET_A_IN_TOUCH_MODE_W] <= set_v(SET_A_IN_TOUCH_MODE_W);
+                 SET_B_IN_TOUCH_MODE_IDX: set_a[SET_B_IN_TOUCH_MODE_BIT +: SET_B_IN_TOUCH_MODE_W] <= set_v(SET_B_IN_TOUCH_MODE_W);
+@@ -749,7 +755,23 @@ module core_top #(
+     wire [31:0] diag_r_val;
+     wire        diag_t_start, diag_t_stop, diag_l3d_v;
+     wire [8:0]  diag_l3d_line;
+-    nds_top #(.G3D_BW(STORE_BW & 3), .A7_ITD(A7_ITD), .A7_DW(A7_DW), .A7_HS(CPU_FAST == 0 ? A7_HS : 0), .A7_ER(CPU_FAST == 0 ? A7_ER : 0), .A7_XB(CPU_FAST == 0 ? A7_XB : 0), .A9_ITCLK(A9_ITCLK), .BOOTROM("bootrom.mif"), .RAM_MOVE(RAM_MOVE), .G3D_RING3(G3D_RING3), .A9_SOLO(A9_SOLO), .SOUND(SOUND), .SND_CAPTURE(SND_CAPTURE), .GPU3D(GPU3D), .G3D_AA(G3D_AA), .G3D_TOON(G3D_TOON), .G3D_FOG(G3D_FOG), .G3D_ATEST(G3D_ATEST), .G3D_EDGE(G3D_EDGE), .G3D_SHADOW(G3D_SHADOW), .G3D_LOWER(G3D_LOWER), .G3D_TCV2W(G3D_TCV2W), .G3D_SPO(G3D_SPO), .G3D_TXD(G3D_TXD), .G3D_PXD(G3D_PXD), .G3D_FPSKIP(G3D_FPSKIP), .G3D_TRU(G3D_TRU), .G3D_FPCLR(G3D_FPCLR), .G3D_YLIM2(G3D_YLIM2), .G3D_LLR(G3D_LLR), .G3D_RPRI(G3D_RPRI), .G3D_WYLD(G3D_WYLD), .G3D_TL(G3D_TL), .G3D_PL(G3D_PL), .G3D_TCV2(G3D_TCV2), .G3D_NXB(G3D_NXB), .G3D_VREG(G3D_VREG), .G3D_DSHARE(G3D_DSHARE), .G3D_LB2(G3D_LB2), .G3D_LOV(G3D_LOV), .G3D_EDIV4(G3D_EDIV4), .G3D_EDGE2(G3D_EDGE2), .G3D_EP2(G3D_EP2), .G3D_FDB(G3D_FDB), .G3D_PUMP(G3D_PUMP), .G3D_SWHOLD(G3D_SWHOLD), .G3D_SWPC(G3D_SWPC), .G3D_LMARK(G3D_LMARK), .G3D_SWL(G3D_SWL), .G3D_SWROUTE(G3D_SWROUTE), .G3D_LEAD(G3D_LEAD), .G3D_SL(G3D_SL), .G3D_CL(G3D_CL), .CAP_CHAIN(CAP_CHAIN), .VR_POST(VR_POST), .VR_RDB(VR_RDB), .VR_PASS(VR_PASS), .VR_WB(VR_WB), .VR_WBQ(VR_WBQ), .VR_HITB(VR_HITB), .VR_HPAIR(VR_HPAIR), .VR_CWF(VR_CWF), .VR_YIELD(VR_YIELD), .G3D_RING(RING), .A9_EVB(A9_EVB), .A9_EARLYD(A9_EARLYD), .BOOT_SRAM(BOOT_SRAM), .A9_OPT(A9_OPT), .A9_XD(A9_XD), .A9_XI(A9_XI), .A9_IWAYS(A9_IWAYS), .A7_IO(A7_IO), .DMA_UNIT(DMA_UNIT), .DMA_FILL1(DMA_FILL1), .DMA_UALL(DMA_UALL), .VR_RFIX(VR_RFIX), .DMA_RA(DMA_RA), .DMA_B8(DMA_B8), .DMA_PACE(DMA_PACE), .DMA_PACE_GX(DMA_PACE_GX), .DMA_PW(DMA_PW), .DMA_PMM(DMA_PMM), .A7_FIRST(A7_FIRST), .DMA_IOF(DMA_IOF), .GX_REL(GX_REL), .G2D_HBD(G2D_HBD), .DMA_GX(DMA_GX), .GX_GATH16(GX_GATH16), .GX_FFVTX(GX_FFVTX), .GX_TC1(GX_TC1), .GX_PAR(GX_PAR), .GX_FUSD(GX_FUSD), .GX_FUZS(GX_FUZS), .GX_FUBG(GX_FUBG), .GX_MS(GX_MS), .GX_SPLIT(GX_SPLIT), .GX_ENGM10K(GX_ENGM10K), .GX_RF_PUMP(GX_RF_PUMP), .G3D_VYSM10K(G3D_VYSM10K), .GX_SPAW(GX_SPAW), .GX_SPILL(GX_SPILL), .GX_SPLEAN(GX_SPLEAN), .ARM7_CACHE(ARM7_CACHE), .A7_IL(A7_IL), .A7_DL(A7_DL), .CPU_FAST(CPU_FAST), .WIFI(WIFI), .SYS_PUMP(SYS_PUMP), .G2D_MOSAIC(G2D_MOSAIC), .G2D_CAPTURE(G2D_CAPTURE), .OAM_SHARE(OAM_SHARE), .G2D_TEX_IDXW(G2D_TEX_IDXW), .G2D_HURRY(DL_PRI != 0 ? G2D_HURRY : 0), .G2D_CBD(G2D_CBD), .G2D_ER(G2D_ER), .G3D_RH_AT(DL_PRI != 0 && RING != 0 ? G3D_RH_AT : 0), .VR_PF(VR_PF), .VR_PFS(VR_PFS), .RB_M10K(RB_M10K), .VR_PH(VR_PH), .PO_WD(PO_WD), .G3D_DROP(G3D_DROP), .G3D_WQAW(G3D_WQAW), .G3D_URG(G3D_URG), .CAP_DB(CAP_DB), .G2D_OTEX_IDXW(G2D_OTEX_IDXW), .G2D_OPFT(G2D_OPFT), .G2D_CFL(G2D_CFL), .G2D_TXF(G2D_TXF), .A7_TPUMP(A7_TPUMP), .A7_IW(A7_IW), .A9_RF(A9_RF), .G3D_EDEPTH(G3D_EDEPTH), .G2D_WSPLIT(G2D_WSPLIT)) ds (.hurry2d(ds_hurry2d), .rg_hurry(ds_rg_hurry), .clk(clk_sys), .clk_cpu(clk_cpu), .clk_2x(clk_2x), .clk_sys_e(clk_sys_e), .rst(rst_sys), .rst_3d(rst_3d_s), .go(go),
++    // ---------------- the GBA slot ----------------
++    wire gs_req, gs_we, gs_done;
++    wire [25:0] gs_addr;
++    wire [3:0] gs_be;
++    wire [31:0] gs_wdata, gs_q;
++    wire gm_req, gm_we, gm_ack;
++    wire [20:2] gm_addr;
++    wire [3:0] gm_be;
++    wire [31:0] gm_wdata, gm_rdata;
++    nds_gbaslot gbaslot (.clk(clk_sys), .rst(rst_sys), .mode(set_b[SET_GBA_SLOT_BIT +: 2]),
++        .req(gs_req), .we(gs_we), .addr(gs_addr), .be(gs_be), .wdata(gs_wdata), .done(gs_done), .q(gs_q), .on(gs_on),
++        .ad_i({cart_tran_bank2, cart_tran_bank3}), .hi_i(cart_tran_bank1), .ad_o(gs_ad), .hi_o(gs_hi),
++        .ad_dir(gs_ad_dir), .ad_oe(gs_ad_oe), .hi_dir(gs_hi_dir), .hi_oe(gs_hi_oe),
++        .cs_n(gs_cs_n), .cs2_n(gs_cs2_n), .rd_n(gs_rd_n), .wr_n(gs_wr_n),
++        .m_req(gm_req), .m_we(gm_we), .m_addr(gm_addr), .m_be(gm_be), .m_wdata(gm_wdata), .m_ack(gm_ack), .m_rdata(gm_rdata));
++
++    nds_top #(.GBA_SLOT(1), .G3D_BW(STORE_BW & 3), .A7_ITD(A7_ITD), .A7_DW(A7_DW), .A7_HS(CPU_FAST == 0 ? A7_HS : 0), .A7_ER(CPU_FAST == 0 ? A7_ER : 0), .A7_XB(CPU_FAST == 0 ? A7_XB : 0), .A9_ITCLK(A9_ITCLK), .BOOTROM("bootrom.mif"), .RAM_MOVE(RAM_MOVE), .G3D_RING3(G3D_RING3), .A9_SOLO(A9_SOLO), .SOUND(SOUND), .SND_CAPTURE(SND_CAPTURE), .GPU3D(GPU3D), .G3D_AA(G3D_AA), .G3D_TOON(G3D_TOON), .G3D_FOG(G3D_FOG), .G3D_ATEST(G3D_ATEST), .G3D_EDGE(G3D_EDGE), .G3D_SHADOW(G3D_SHADOW), .G3D_LOWER(G3D_LOWER), .G3D_TCV2W(G3D_TCV2W), .G3D_SPO(G3D_SPO), .G3D_TXD(G3D_TXD), .G3D_PXD(G3D_PXD), .G3D_FPSKIP(G3D_FPSKIP), .G3D_TRU(G3D_TRU), .G3D_FPCLR(G3D_FPCLR), .G3D_YLIM2(G3D_YLIM2), .G3D_LLR(G3D_LLR), .G3D_RPRI(G3D_RPRI), .G3D_WYLD(G3D_WYLD), .G3D_TL(G3D_TL), .G3D_PL(G3D_PL), .G3D_TCV2(G3D_TCV2), .G3D_NXB(G3D_NXB), .G3D_VREG(G3D_VREG), .G3D_DSHARE(G3D_DSHARE), .G3D_LB2(G3D_LB2), .G3D_LOV(G3D_LOV), .G3D_EDIV4(G3D_EDIV4), .G3D_EDGE2(G3D_EDGE2), .G3D_EP2(G3D_EP2), .G3D_FDB(G3D_FDB), .G3D_PUMP(G3D_PUMP), .G3D_SWHOLD(G3D_SWHOLD), .G3D_SWPC(G3D_SWPC), .G3D_LMARK(G3D_LMARK), .G3D_SWL(G3D_SWL), .G3D_SWROUTE(G3D_SWROUTE), .G3D_LEAD(G3D_LEAD), .G3D_SL(G3D_SL), .G3D_CL(G3D_CL), .CAP_CHAIN(CAP_CHAIN), .VR_POST(VR_POST), .VR_RDB(VR_RDB), .VR_PASS(VR_PASS), .VR_WB(VR_WB), .VR_WBQ(VR_WBQ), .VR_HITB(VR_HITB), .VR_HPAIR(VR_HPAIR), .VR_CWF(VR_CWF), .VR_YIELD(VR_YIELD), .G3D_RING(RING), .A9_EVB(A9_EVB), .A9_EARLYD(A9_EARLYD), .BOOT_SRAM(BOOT_SRAM), .A9_OPT(A9_OPT), .A9_XD(A9_XD), .A9_XI(A9_XI), .A9_IWAYS(A9_IWAYS), .A7_IO(A7_IO), .DMA_UNIT(DMA_UNIT), .DMA_FILL1(DMA_FILL1), .DMA_UALL(DMA_UALL), .VR_RFIX(VR_RFIX), .DMA_RA(DMA_RA), .DMA_B8(DMA_B8), .DMA_PACE(DMA_PACE), .DMA_PACE_GX(DMA_PACE_GX), .DMA_PW(DMA_PW), .DMA_PMM(DMA_PMM), .A7_FIRST(A7_FIRST), .DMA_IOF(DMA_IOF), .GX_REL(GX_REL), .G2D_HBD(G2D_HBD), .DMA_GX(DMA_GX), .GX_GATH16(GX_GATH16), .GX_FFVTX(GX_FFVTX), .GX_TC1(GX_TC1), .GX_PAR(GX_PAR), .GX_FUSD(GX_FUSD), .GX_FUZS(GX_FUZS), .GX_FUBG(GX_FUBG), .GX_MS(GX_MS), .GX_SPLIT(GX_SPLIT), .GX_ENGM10K(GX_ENGM10K), .GX_RF_PUMP(GX_RF_PUMP), .G3D_VYSM10K(G3D_VYSM10K), .GX_SPAW(GX_SPAW), .GX_SPILL(GX_SPILL), .GX_SPLEAN(GX_SPLEAN), .ARM7_CACHE(ARM7_CACHE), .A7_IL(A7_IL), .A7_DL(A7_DL), .CPU_FAST(CPU_FAST), .WIFI(WIFI), .SYS_PUMP(SYS_PUMP), .G2D_MOSAIC(G2D_MOSAIC), .G2D_CAPTURE(G2D_CAPTURE), .OAM_SHARE(OAM_SHARE), .G2D_TEX_IDXW(G2D_TEX_IDXW), .G2D_HURRY(DL_PRI != 0 ? G2D_HURRY : 0), .G2D_CBD(G2D_CBD), .G2D_ER(G2D_ER), .G3D_RH_AT(DL_PRI != 0 && RING != 0 ? G3D_RH_AT : 0), .VR_PF(VR_PF), .VR_PFS(VR_PFS), .RB_M10K(RB_M10K), .VR_PH(VR_PH), .PO_WD(PO_WD), .G3D_DROP(G3D_DROP), .G3D_WQAW(G3D_WQAW), .G3D_URG(G3D_URG), .CAP_DB(CAP_DB), .G2D_OTEX_IDXW(G2D_OTEX_IDXW), .G2D_OPFT(G2D_OPFT), .G2D_CFL(G2D_CFL), .G2D_TXF(G2D_TXF), .A7_TPUMP(A7_TPUMP), .A7_IW(A7_IW), .A9_RF(A9_RF), .G3D_EDEPTH(G3D_EDEPTH), .G2D_WSPLIT(G2D_WSPLIT)) ds (.gm_req(gm_req), .gm_we(gm_we), .gm_addr(gm_addr), .gm_be(gm_be), .gm_wdata(gm_wdata), .gm_ack(gm_ack), .gm_rdata(gm_rdata), .gs_req(gs_req), .gs_we(gs_we), .gs_addr(gs_addr), .gs_be(gs_be), .gs_wdata(gs_wdata), .gs_done(gs_done), .gs_q(gs_q), .hurry2d(ds_hurry2d), .rg_hurry(ds_rg_hurry), .clk(clk_sys), .clk_cpu(clk_cpu), .clk_2x(clk_2x), .clk_sys_e(clk_sys_e), .rst(rst_sys), .rst_3d(rst_3d_s), .go(go),
+         .cw_valid(cw_valid), .cw_addr(cw_addr), .cw_data(cw_data), .cw_he(cw_he), .cw_ack(cw_ack), .rg_wlast(ds_rg_wlast), .rg_wreq(ds_rg_wreq), .rg_waddr(ds_rg_waddr), .rg_wdata(ds_rg_wdata), .rg_wack(rg_wack),
+         .rg_rreq(ds_rg_rreq), .rg_raddr(ds_rg_raddr), .rg_rack(rg_rack), .rg_rvalid(rg_rvalid), .rg_rdata(rg_rdata), .rg_wdrained(bw_empty), .rg_wfill(bw_fill), .rg_wpcnt(bw_pcnt), .rom_size(rom_size_b), .mem_dirty(MEM_DIRTY != 0),
+         .wx_req(), .wx_we(), .wx_be(), .wx_addr(), .wx_wdata(), .wx_ack(1'b0), .wx_rdata(32'd0), .wx_irq(1'b0), .wx_power(), .wx_rtl_ack(), .wx_rtl_rdata(), .wx_rtl_irq(),
+@@ -819,6 +841,13 @@ module core_top #(
+     // bridge_wr_data) compared where the host writes it: one flop for "slot 10" instead of the 16-bit id (DIAG's
+     // second slot needs the id itself)
+     localparam [15:0] SAVE_SLOT = 16'd10;
++    // the GBA slot's save file (ID 14) is the second slot read back, from where nds_apf_host put it; the Pocket keeps the
++    // file's own size, so a save with an emulator's clock behind it comes back whole
++    localparam [15:0] GBA_SLOT_ID = 16'd14;
++    reg rq_gba = 1'b0;
++    always @(posedge clk_74a)
++        if (bridge_wr && bridge_addr[31:24] == 8'hF8 && bridge_addr[15:0] == 16'h0020)
++            rq_gba <= {bridge_wr_data[23:16], bridge_wr_data[31:24]} == GBA_SLOT_ID;
+     reg rq_save = 1'b0;
+     always @(posedge clk_74a)
+         if (bridge_wr && bridge_addr[31:24] == 8'hF8 && bridge_addr[15:0] == 16'h0020)
+@@ -827,8 +856,10 @@ module core_top #(
+ `else
+             rq_save <= {bridge_wr_data[23:16], bridge_wr_data[31:24]} == SAVE_SLOT;
+ `endif
+-    wire [15:0] rq_sid = DIAG != 0 ? rq_id : rq_save ? SAVE_SLOT : ~SAVE_SLOT;
+-    nds_save_read #(.BASE_W(24'h04_0000), .TWO(DIAG != 0), .SLOT_ID(SAVE_SLOT)) save_read (.clk(clk_74a), .reset(rst_74),
++    wire [15:0] rq_sid = DIAG != 0 ? rq_id : rq_save ? SAVE_SLOT : rq_gba ? GBA_SLOT_ID : 16'hFFFF;
++    nds_save_read #(.BASE_W(24'h04_0000), .TWO(1), .SLOT_ID(SAVE_SLOT),
++        .SLOT_ID2(DIAG != 0 ? 16'd11 : GBA_SLOT_ID), .WIN2(DIAG != 0 ? 8'h70 : 8'h74),
++        .BASE_W2(DIAG != 0 ? 24'h10_0000 : 24'h03_0000), .WORDS2(DIAG != 0 ? 19'h2_0000 : 19'h0_8400)) save_read (.clk(clk_74a), .reset(rst_74),
+         .rq(rq), .rq_id(rq_sid), .rq_ack(rq_ack), .words(save_bytes[20:2]),
+         .bridge_rd(bridge_rd), .bridge_addr(bridge_addr), .selected(save_sel), .bridge_data(save_rd),
+         .runs(), .errors(),
+diff --git a/rtl/pocket/nds_apf_host.sv b/rtl/pocket/nds_apf_host.sv
+index 34d34a6..25d891e 100644
+--- a/rtl/pocket/nds_apf_host.sv
++++ b/rtl/pocket/nds_apf_host.sv
+@@ -291,6 +291,9 @@ module nds_apf_host #(
+     wire [13:0] fslot = FC_RAM != 0 ? fc_slot : fslot_m;
+     (* ramstyle = "logic" *) reg [19:0] load_next [0:2];
+     wire in_ndt = bridge_addr[31:20] == NDT_WIN[31:20];
++    // the GBA slot's files (nds_gbaslot mode 3): the save (ID 14, up to 132 KiB) and the ROM (ID 13), of which only the
++    // first 512 bytes are kept, at SDRAM bytes 0xC0000 and 0xE1000, between VRAM and the WiFi block's memory
++    wire in_gsave = bridge_addr[31:20] == 12'h740, in_grom = bridge_addr[31:9] == 23'h3B_0000;
+     wire in_save = SAVE_POS >= 0 && bridge_addr[31:20] == SAVE_WIN[31:20];
+     reg clr_pend = 1;                       // the power-up write of 0 to the tables' magic
+     always @(posedge clk) begin
+@@ -325,6 +328,10 @@ module nds_apf_host #(
+             f_wr <= 1;
+             f_data <= {1'b0, SAVE_BASE_W + {6'b0, bridge_addr[19:2]}, bridge_wr_data};
+         end
++        if (bridge_wr && (in_gsave || in_grom)) begin
++            f_wr <= 1;
++            f_data <= {1'b0, in_grom ? {17'h00708, bridge_addr[8:2]} : {6'h00, 2'b11, bridge_addr[17:2]}, bridge_wr_data};
++        end
+         if (bridge_wr && in_fetch) begin
+             f_wr <= 1;
+             f_data <= {1'b0, CACHE_BASE_W + {fslot, 10'b0} + {14'b0, bridge_addr[11:2]}, bridge_wr_data};
+diff --git a/rtl/pocket/nds_combine.sv b/rtl/pocket/nds_combine.sv
+new file mode 100644
+index 0000000..e9a6161
+--- /dev/null
++++ b/rtl/pocket/nds_combine.sv
+@@ -0,0 +1,55 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// The combined layout (nds_video layout 3): which touch-screen panel Pokemon Platinum's battle has up, told from a
++// few pixels of the finished picture, (nds_combine_map.sv: where each shown pixel is cut from). The panels' colours and places were
++// first measured by FullDex (https://github.com/mamesj/fulldex, GPLv3, frontend/main.cpp gen4BattleInput).
++// Reference model: sim/pocket/combine/model.py (sim/pocket/combine/run.sh compares every pixel).
++`default_nettype none
++module nds_combine (
++    input wire clk, reset, en,
++    input wire frame_end,                   // both screens are drawn
++    input wire px_valid, bot_px,
++    input wire [7:0] px_line, px_x,
++    input wire [17:0] px_rgb,               // {b, g, r}
++    output reg [1:0] mode = 0,              // 0 top screen, 1 commands, 2 moves, 3 a touch-screen page (Bag, party)
++    output wire cmd,                        // the commands are up (mode 1)
++    output reg fight_sel = 0                // FIGHT is the chosen one
++);
++    wire [5:0] r = px_rgb[5:0], g = px_rgb[11:6], b = px_rgb[17:12];
++    wire red    = r >= 6'd46 && g < 6'd30 && b < 6'd30;
++    wire blue   = b >= 6'd38 && r < 6'd28 && g >= 6'd23 && g < 6'd50;
++    wire orange = r >= 6'd46 && g >= 6'd28 && g < 6'd50 && b < 6'd28;
++    wire white  = r >= 6'd59 && g >= 6'd59 && b >= 6'd59;
++    wire [6:0] rg = {1'b0, r} - {1'b0, g} + 7'd2, rb = {1'b0, r} - {1'b0, b} + 7'd2;
++    wire grey   = r >= 6'd23 && r < 6'd50 && rg < 7'd5 && rb < 7'd5;
++    reg s_red = 0, s_or = 0, s_b0 = 0, s_b1 = 0, s_b2 = 0, s_sel = 0, s_g0 = 0, s_g1 = 0, s_w = 0;
++    reg [6:0] hold = 0;                     // frames after a panel or page in which a page may open
++    always @(posedge clk) if (px_valid) begin
++        if (bot_px) case ({px_line, px_x})
++            {8'd27, 8'd2}:    s_sel <= red;
++            {8'd60, 8'd128}:  s_red <= red;
++            {8'd160, 8'd40}:  s_or <= orange;
++            {8'd166, 8'd40}:  s_b0 <= blue;
++            {8'd166, 8'd128}: s_b1 <= blue;
++            {8'd166, 8'd216}: s_b2 <= blue;
++            default: ;
++        endcase
++        else case ({px_line, px_x})
++            {8'd184, 8'd120}: s_g0 <= grey;
++            {8'd184, 8'd200}: begin s_g1 <= grey; s_w <= white; end
++            default: ;
++        endcase
++    end
++    wire is_cmd = s_red && s_or && s_b1, is_mov = s_b0 && s_b1 && s_b2;
++    wire is_page = (hold != 0 && s_g0 && s_g1) || (mode == 2'd3 && !s_w);
++    assign cmd = mode == 2'd1;
++    always @(posedge clk)
++        if (reset || !en) begin mode <= 0; hold <= 0; fight_sel <= 0; end
++        else if (frame_end) begin
++            fight_sel <= is_cmd && s_sel;
++            mode <= is_cmd ? 2'd1 : is_mov ? 2'd2 : is_page ? 2'd3 : 2'd0;
++            if (is_cmd || is_mov || is_page) hold <= 7'd120;
++            else if (hold != 0) hold <= hold - 1'b1;
++        end
++endmodule
++
++`default_nettype wire
+diff --git a/rtl/pocket/nds_combine_map.sv b/rtl/pocket/nds_combine_map.sv
+new file mode 100644
+index 0000000..8944c1f
+--- /dev/null
++++ b/rtl/pocket/nds_combine_map.sv
+@@ -0,0 +1,46 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// Generated by sim/pocket/combine/gen_map.py from model.py; do not edit.
++// Line k of the combined picture's lower part, segment seg (commands: 0 FIGHT, 1 BAG and POKeMON, 2 RUN; moves: 0):
++// the bottom-screen row to read, and for each of its 128 words (two pixels), in order as they come (take), whether it
++// shows and where. seg_start: the clock before a segment's first word can come, seg already its number.
++`default_nettype none
++module nds_combine_map (
++    input wire clk,
++    input wire moves,
++    input wire [6:0] k,
++    input wire [1:0] seg,
++    input wire [6:0] word,
++    input wire seg_start, take,
++    output wire [7:0] row,
++    output reg [6:0] dst = 0,
++    output wire we
++);
++    reg [7:0] off;
++    always @* case ({moves, seg})
++        3'd0: off = k >= 7'd32 ? 8'd89 : k >= 7'd10 ? 8'd60 : 8'd34;
++        3'd1: off = k >= 7'd25 ? 8'd154 : k >= 7'd11 ? 8'd152 : 8'd145;
++        3'd2: off = k >= 7'd30 ? 8'd154 : k >= 7'd15 ? 8'd155 : 8'd152;
++        3'd4: off = k >= 7'd79 ? 8'd57 : k >= 7'd51 ? 8'd53 : k >= 7'd43 ? 8'd46 : k >= 7'd36 ? 8'd36 : k >= 7'd8 ? 8'd32 : 8'd25;
++        default: off = 8'bx;
++    endcase
++    assign row = {1'b0, k} + off;
++    reg on = 0, turn;
++    always @* case ({seg, word})
++        {2'd0, 7'd11}, {2'd0, 7'd14}, {2'd0, 7'd42}, {2'd0, 7'd74}, {2'd0, 7'd115}, {2'd0, 7'd118},
++        {2'd1, 7'd0}, {2'd1, 7'd6}, {2'd1, 7'd13}, {2'd1, 7'd28}, {2'd1, 7'd33}, {2'd1, 7'd40}, {2'd1, 7'd88}, {2'd1, 7'd92}, {2'd1, 7'd95}, {2'd1, 7'd122}, {2'd1, 7'd123}, {2'd1, 7'd127},
++        {2'd2, 7'd44}, {2'd2, 7'd50}, {2'd2, 7'd57}, {2'd2, 7'd72}, {2'd2, 7'd78}, {2'd2, 7'd84}: turn = 1;
++        default: turn = 0;
++    endcase
++    wire now = on ^ turn;
++    assign we = moves || now;
++    always @(posedge clk)
++        if (seg_start) begin
++            on <= 0;
++            dst <= moves || seg == 2'd0 ? 7'd0 : seg == 2'd1 ? 7'd38 : 7'd66;
++        end else if (take) begin
++            on <= now;
++            if (we) dst <= dst + 1'b1;
++            else if (seg == 2'd1 && word == 7'd87) dst <= 7'd93;     // POKeMON's place is after RUN's
++        end
++endmodule
++`default_nettype wire
+diff --git a/rtl/pocket/nds_gbaslot.sv b/rtl/pocket/nds_gbaslot.sv
+new file mode 100644
+index 0000000..f5e086f
+--- /dev/null
++++ b/rtl/pocket/nds_gbaslot.sv
+@@ -0,0 +1,165 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// The DS's GBA slot (Slot 2): a real GBA cartridge in the Pocket's cartridge slot. The fabric hands over an access to
++// 0x08000000-0x0AFFFFFF and waits for done; Pokemon Platinum, Diamond, Pearl, HeartGold and SoulSilver read the
++// cartridge's header and ROM (dual-slot wild Pokemon) and read and write its save chip (migration to the Pal Park).
++//
++// Pins (the Pocket's cartridge port, as openfpga GBA cores use it):
++//   bank2, bank3   AD15-AD8, AD7-AD0: the address, then a ROM halfword; on the save bus the address all through
++//   bank1          A23-A16 for ROM; the data byte on the save bus
++//   bank0 [7:4]    PHI (held low), /WR, /RD, /CS (ROM)
++//   pin30          /CS2 (save chip); cart_pin30_pwroff_reset releases the clamp that holds it low
++// One beat is six steps of 8 clk (119 ns at 67 MHz): address; /CS low (the cartridge takes the address); the bus turned
++// round; strobe low for two (238 ns, a GBA's slowest first access is 4 + 1 cycles of 60 ns); strobe high, then /CS.
++// Both address and data banks are released before /RD goes low, so the FPGA and a cartridge (a Game Boy's too, left in
++// by mistake) never drive a pin together. A bank's translator turns outward a clock before the FPGA drives and inward a
++// clock after it stops.
++//
++// mode: 0 off, the pins as the core has always left them and all ones read, an empty slot; 1 the save can't change;
++// 2 writes to the save chip too. Writes go only to the save bus, and only once the header's fixed byte (0x96 at 0xB2)
++// was read from this cartridge. ROM-bus writes (the clock's and rumble's GPIO) are dropped.
++// Mode 1 still passes the flash commands that only ask: the DS games identify the save chip by writing 5555 <- AA,
++// 2AAA <- 55, 5555 <- 90 and take the slot for empty when no ID comes back, dual-slot wild Pokemon included. ID (90),
++// reset (F0) and bank (B0, then 0 or 1 to 0) pass; program (A0), erase (80) and every other write are dropped, and
++// without those two a flash chip's contents can't change. The same bytes would land in a save RAM, so mode 1 passes
++// them only to game codes AX and BP (Ruby, Sapphire; FireRed, LeafGreen, Emerald), which have flash.
++// 3: no cartridge but files (data.json's GBA ROM and GBA Save): the pins as in mode 0; the ROM's first 512 bytes, all
++// that the Pokemon games read of it (the rest reads ones), and a 128 KiB flash made of the save, both in SDRAM through
++// m_*. The flash takes ID, bank, 4 KiB sector erase, byte program and reset, as the games' own code sends them; no
++// whole-chip erase. An erase keeps the DS waiting for its 1,024 words. nds_save_read writes the save back on quit.
++//
++// The ARM9's reads come as whole words (arm9_mem asks for the word and picks the bytes), so a word read on the 8-bit
++// save bus is four bytes, each from its own address. Flash status polling sees extra reads; they change nothing.
++`default_nettype none
++module nds_gbaslot (
++    input  wire         clk, rst,
++    input  wire  [1:0]  mode,
++    input  wire         req,                // held until done
++    input  wire         we,
++    input  wire  [25:0] addr,               // bit 25: the save bus (0x0Axxxxxx)
++    input  wire  [3:0]  be,
++    input  wire  [31:0] wdata,
++    output logic        done,               // with q, until req falls
++    output logic [31:0] q,
++    output logic        on,
++    input  wire  [15:0] ad_i,
++    input  wire  [7:0]  hi_i,
++    output wire  [15:0] ad_o,
++    output wire  [7:0]  hi_o,
++    output wire         ad_dir, ad_oe, hi_dir, hi_oe,
++    output logic        cs_n, cs2_n, rd_n, wr_n,
++    output logic        m_req,              // mode 3: one word of SDRAM, held until m_ack
++    output wire         m_we,
++    output wire  [20:2] m_addr,
++    output wire  [3:0]  m_be,
++    output wire  [31:0] m_wdata,
++    input  wire         m_ack,
++    input  wire  [31:0] m_rdata
++);
++    localparam [20:2] SAVE_W = 19'h3_0000, ROM_W = 19'h3_8400;             // bytes 0xC0000 and 0xE1000 (nds_apf_host)
++    logic        busy, trust, flash, ad_d, ad_dd, hi_d, hi_dd, r_req;
++    logic [2:0]  t, step;
++    logic [1:0]  lane;
++    assign ad_dir = ad_d || ad_dd; assign ad_oe = ad_d && ad_dd;
++    assign hi_dir = hi_d || hi_dd; assign hi_oe = hi_d && hi_dd;
++    wire save = addr[25];
++    // straight from the fabric's access, which holds still until done; lane changes only between beats, strobes high
++    assign ad_o = save ? {addr[15:2], lane} : {addr[16:2], lane[1]};
++    assign hi_o = save ? wdata[lane*8 +: 8] : addr[24:17];
++    // the beats: ROM halfwords (lanes 0, 2), save bytes (lanes 0-3)
++    wire [3:0] lanes = save ? be : {1'b0, |be[3:2], 1'b0, |be[1:0]};
++    wire [1:0] first = lanes[0] ? 2'd0 : lanes[1] ? 2'd1 : lanes[2] ? 2'd2 : 2'd3;
++    wire [3:0] rest  = lanes & (4'b1110 << lane);
++    wire [1:0] next  = rest[1] ? 2'd1 : rest[2] ? 2'd2 : 2'd3;
++    wire       hdr   = !save && addr[24:2] == 23'h2C && lane[1];       // 0x080000B2
++    wire       code  = !save && addr[24:2] == 23'h2B && !lane[1];      // 0x080000AC
++    wire [7:0] wb    = wdata[first*8 +: 8];
++    wire [15:0] wa   = {addr[15:2], first};
++    wire       asks  = wa == 16'h5555 && (wb == 8'hAA || wb == 8'h90 || wb == 8'hF0 || wb == 8'hB0)
++                    || wa == 16'h2AAA && wb == 8'h55 || wa == 16'h0000 && wb[7:1] == 7'd0;
++    wire [3:0] rest0 = lanes & (4'b1110 << first);                      // a command is one byte
++    wire       may   = save && trust && (mode[1] || flash && asks && rest0 == 4'd0);
++    // mode 3's flash; the access is the fabric's, which holds it until done (an erase counts its words in q)
++    logic        file, id, bank, ers, erasing;
++    assign m_we = we, m_be = erasing ? 4'hF : be, m_wdata = erasing ? 32'hFFFF_FFFF : wdata;
++    assign m_addr = save ? SAVE_W | {4'd0, bank, addr[15:12], erasing ? q[9:0] : addr[11:2]} : ROM_W | {12'd0, addr[8:2]};
++    logic [2:0]  cmd;                       // 0 none, 1 AA, 2 AA 55, 3 a byte to program, 4 a bank number
++    initial begin
++        file = 0; id = 0; bank = 0; ers = 0; erasing = 0; cmd = 0; m_req = 0;
++        flash = 0; busy = 0; done = 0; on = 0; trust = 0; ad_d = 0; ad_dd = 0; hi_d = 0; hi_dd = 0; r_req = 0;
++        cs_n = 1; cs2_n = 1; rd_n = 1; wr_n = 1; t = 0; step = 0; lane = 0; q = 0;
++    end
++    always_ff @(posedge clk) begin
++        ad_dd <= ad_d; hi_dd <= hi_d;
++        r_req <= req;
++        if (rst) begin
++            busy <= 0; done <= 0; on <= 0; trust <= 0; flash <= 0; ad_d <= 0; hi_d <= 0; r_req <= 0;
++            cs_n <= 1; cs2_n <= 1; rd_n <= 1; wr_n <= 1; t <= 0; step <= 0;
++            file <= 0; id <= 0; bank <= 0; ers <= 0; erasing <= 0; cmd <= 0; m_req <= 0;
++        end else if (m_req) begin
++            if (m_ack) begin
++                if (!we) q <= m_rdata;
++                if (erasing && q[9:0] != 10'h3FE) q[9:0] <= q[9:0] + 10'd1;      // from 3FF round to 3FE
++                else begin m_req <= 0; erasing <= 0; done <= 1; end
++            end
++        end else if (!busy) begin
++            t <= 0; step <= 0;
++            on <= mode == 2'd1 || mode == 2'd2; file <= mode == 2'd3;
++            if (mode == 2'd0) begin trust <= 0; flash <= 0; end
++            if (!r_req) done <= 0;
++            else if (!done) begin
++                q <= 32'hFFFF_FFFF; lane <= first;
++                if (file && !we) begin
++                    if (save && id && addr[15:2] == 14'd0) begin q <= 32'hFFFF_09C2; done <= 1; end
++                    else if (save || addr[24:9] == 16'd0) m_req <= 1;
++                    else done <= 1;
++                end else if (file && save) begin
++                    cmd <= 0; done <= 1;
++                    if (cmd == 3'd3) begin m_req <= 1; done <= 0; end
++                    else if (cmd == 3'd4) bank <= wb[0];
++                    else if (wb == 8'hF0) begin id <= 0; ers <= 0; end
++                    else if (cmd == 3'd2) begin
++                        ers <= wa == 16'h5555 && wb == 8'h80;
++                        if (ers && wb == 8'h30) begin
++                            erasing <= 1; m_req <= 1; done <= 0;
++                        end else if (wa == 16'h5555) case (wb)
++                            8'h90: id <= 1;
++                            8'hA0: cmd <= 3'd3;
++                            8'hB0: cmd <= 3'd4;
++                            default: ;
++                        endcase
++                    end else if (cmd == 3'd1 && wa == 16'h2AAA && wb == 8'h55) cmd <= 3'd2;
++                    else if (cmd == 3'd0 && wa == 16'h5555 && wb == 8'hAA) cmd <= 3'd1;
++                end else if (!on || (we && !may)) done <= 1;
++                else busy <= 1;
++            end
++        end else begin
++            t <= t + 3'd1;
++            if (t == 3'd0) case (step)
++                3'd0: begin ad_d <= 1; hi_d <= !save || we; end
++                3'd1: begin cs_n <= save; cs2_n <= !save; end
++                3'd2: if (!save) begin ad_d <= 0; hi_d <= 0; end
++                3'd3: begin rd_n <= we; wr_n <= !we; end
++                3'd5: begin
++                    rd_n <= 1; wr_n <= 1;
++                    if (!we) begin                  // (the cartridge's data has stood still for 100 ns: no synchroniser)
++                        if (save) q[lane*8 +: 8] <= hi_i;
++                        else q[lane[1]*16 +: 16] <= ad_i;
++                        if (hdr) trust <= ad_i[7:0] == 8'h96;
++                        if (code) flash <= ad_i == 16'h5841 || ad_i == 16'h5042;
++                    end
++                end
++                default: ;
++            endcase
++            else if (t == 3'd4 && step == 3'd5) begin cs_n <= 1; cs2_n <= 1; end
++            else if (t == 3'd7) begin
++                if (step != 3'd5) step <= step + 3'd1;
++                else begin
++                    step <= 0; ad_d <= 0; hi_d <= 0;
++                    if (rest != 0) lane <= next;
++                    else begin busy <= 0; done <= 1; end
++                end
++            end
++        end
++    end
++endmodule
++`default_nettype wire
+diff --git a/rtl/pocket/nds_settings.svh b/rtl/pocket/nds_settings.svh
+index f5dc0a3..1145ca4 100644
+--- a/rtl/pocket/nds_settings.svh
++++ b/rtl/pocket/nds_settings.svh
+@@ -1,13 +1,14 @@
+ // Generated by tools/ds/settings.py: do not edit.
+ // Core Settings: bridge word index (address[7:2] of 0x500000xx), packet bit, width.
+-localparam integer SET_BITS = 20;
++localparam integer SET_BITS = 22;
+ localparam integer SET_SCREEN_ROTATION_IDX = 4, SET_SCREEN_ROTATION_BIT = 4, SET_SCREEN_ROTATION_W = 2;   // "Screen Rotation"
+ localparam integer SET_ASPECT_RATIO_IDX = 11, SET_ASPECT_RATIO_BIT = 0, SET_ASPECT_RATIO_W = 1;   // "Fill Single Screen"
+ localparam integer SET_SELECT_LR_IDX = 5, SET_SELECT_LR_BIT = 18, SET_SELECT_LR_W = 2;   // "Screen Toggle"
+ localparam integer SET_SELECT_ABXY_IDX = 6, SET_SELECT_ABXY_BIT = 1, SET_SELECT_ABXY_W = 1;   // "Cursor Toggle"
+ localparam integer SET_CURSOR_SPEED_IDX = 2, SET_CURSOR_SPEED_BIT = 2, SET_CURSOR_SPEED_W = 2;   // "Touch: Cursor Speed"
++localparam integer SET_GBA_SLOT_IDX = 12, SET_GBA_SLOT_BIT = 20, SET_GBA_SLOT_W = 2;   // "GBA Slot"
+ localparam integer SET_A_IN_TOUCH_MODE_IDX = 7, SET_A_IN_TOUCH_MODE_BIT = 6, SET_A_IN_TOUCH_MODE_W = 3;   // "Touch: A Button"
+ localparam integer SET_B_IN_TOUCH_MODE_IDX = 8, SET_B_IN_TOUCH_MODE_BIT = 9, SET_B_IN_TOUCH_MODE_W = 3;   // "Touch: B Button"
+ localparam integer SET_X_IN_TOUCH_MODE_IDX = 9, SET_X_IN_TOUCH_MODE_BIT = 12, SET_X_IN_TOUCH_MODE_W = 3;   // "Touch: X Button"
+ localparam integer SET_Y_IN_TOUCH_MODE_IDX = 10, SET_Y_IN_TOUCH_MODE_BIT = 15, SET_Y_IN_TOUCH_MODE_W = 3;   // "Touch: Y Button"
+-localparam [SET_BITS-1:0] SET_DEFAULT = 20'h00044;
++localparam [SET_BITS-1:0] SET_DEFAULT = 22'h00044;
+diff --git a/scripts/build_ds.sh b/scripts/build_ds.sh
+index 2e70a48..e4a67e0 100755
+--- a/scripts/build_ds.sh
++++ b/scripts/build_ds.sh
+@@ -182,7 +182,7 @@ echo "PROJECT_REVISION = \"$top\"" > $top.qpf
+   done
+   echo "set_global_assignment -name SEARCH_PATH \"$root/rtl/pocket\""     # nds_settings.svh
+   for f in nds_sig.sv nds_cdc.sv nds_pll_ds.sv nds_sdram_mc.sv nds_sdram_bus.sv nds_apf_host.sv nds_save_read.sv nds_cart_cache.sv nds_cart_scpu.sv nds_bport_share.sv nds_bus_tests.sv \
+-           nds_log.sv psx_pocket_pad_combo.sv nds_controls.sv nds_x2b.sv nds_psram.sv nds_video.sv nds_audio_interp.sv nds_sram.sv core_top_ds.sv; do
++           nds_log.sv psx_pocket_pad_combo.sv nds_controls.sv nds_x2b.sv nds_psram.sv nds_gbaslot.sv nds_combine.sv nds_combine_map.sv nds_video.sv nds_audio_interp.sv nds_sram.sv core_top_ds.sv; do
+     echo "set_global_assignment -name SYSTEMVERILOG_FILE \"$root/rtl/pocket/$f\""
+   done
+   # PSRAM read data and WAIT in the input registers, as PocketQuake and openfpga-PlayStation's PSRAM probes
+diff --git a/sim/pocket/combine/check.py b/sim/pocket/combine/check.py
+new file mode 100644
+index 0000000..afb0d09
+--- /dev/null
++++ b/sim/pocket/combine/check.py
+@@ -0,0 +1,12 @@
++import sys,os,glob,numpy as np
++sys.path.insert(0,os.path.dirname(os.path.abspath(__file__))); import model
++def rd(p):
++    d=open(p,'rb').read().split(b'\n',3); w,h=map(int,d[1].split()); return np.frombuffer(d[3],np.uint8).reshape(h,w,3)
++src=sorted(glob.glob(sys.argv[1]+'/*.ppm')); out=sorted(glob.glob(sys.argv[2]+'/*.ppm')); bad=0; n=[0]*4
++for i,(m,o) in enumerate(model.run([rd(p) for p in src])):
++    if i>=len(out): break
++    n[m]+=1; r=rd(out[i])
++    if r.shape!=(232,256,3) or r[0].any() or r[-1].any(): print(src[i],'shape or lead/pad lines',r.shape); bad+=1; continue
++    d=(r[1:-1]!=o).any(2)
++    if d.any(): bad+=1; y,x=np.where(d); print(src[i],'mode',m,'wrong',d.sum(),'rows',y.min(),y.max(),'cols',x.min(),x.max())
++log=open(sys.argv[3]).read().split('\n')[:-1]; print(log[-1]); print('frames',sum(n),'top/commands/moves/page',n,'wrong',bad); sys.exit(bad>0)
+diff --git a/sim/pocket/combine/gen_map.py b/sim/pocket/combine/gen_map.py
+new file mode 100644
+index 0000000..fbf2e0b
+--- /dev/null
++++ b/sim/pocket/combine/gen_map.py
+@@ -0,0 +1,81 @@
++"""Writes rtl/pocket/nds_combine_map.sv from model.py's cuts, so that the RTL and the model can't disagree about a cut.
++The words of a row come in order, so the RTL keeps a flag that the cuts' edges toggle and counts the words that show;
++a line's source row is the line plus an offset for its run of rows. (As plain tables the same took far more room.)"""
++import os, sys
++sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
++from model import CMD, MOV
++
++SEG = ((0,), (1, 3), (2,))              # the parts of CMD read from the same rows
++pos, x = [], 0
++for c, _ in CMD:
++    pos.append(x // 2)
++    x += len(c)
++assert x == 256
++
++
++def offsets(v):
++    """one case item: the offset for line k, by the runs of rows in v"""
++    runs = [(i, v[i] - i) for i in range(len(v)) if i == 0 or v[i] != v[i - 1] + 1]
++    return ''.join(f"k >= 7'd{i} ? 8'd{o} : " for i, o in runs[:0:-1]) + f"8'd{runs[0][1]}"
++
++
++rows = [f"        3'd{s}: off = {offsets(CMD[p[0]][1])};" for s, p in enumerate(SEG)] + [f"        3'd4: off = {offsets(MOV)};"]
++edges, jumps = [], []
++for s, parts in enumerate(SEG):
++    place = {}
++    for q in parts:
++        c = CMD[q][0]
++        for i in range(0, len(c), 2):
++            assert c[i] % 2 == 0 and c[i + 1] == c[i] + 1
++            place[c[i] // 2] = pos[q] + i // 2
++    assert 127 not in place             # so the flag ends a row clear
++    edges.append(', '.join(f"{{2'd{s}, 7'd{w}}}" for w in range(128) if (w in place) != (w - 1 in place)))
++    nxt = None
++    for w in sorted(place):
++        if place[w] != nxt:
++            jumps.append((s, w, place[w], nxt is None))
++        nxt = place[w] + 1
++first = {s: v for s, _, v, f in jumps if f}
++(js, jw, jv, _), = [j for j in jumps if not j[3]]
++NL = '\n'
++print(f"""// SPDX-License-Identifier: GPL-3.0-or-later
++// Generated by sim/pocket/combine/gen_map.py from model.py; do not edit.
++// Line k of the combined picture's lower part, segment seg (commands: 0 FIGHT, 1 BAG and POKeMON, 2 RUN; moves: 0):
++// the bottom-screen row to read, and for each of its 128 words (two pixels), in order as they come (take), whether it
++// shows and where. seg_start: the clock before a segment's first word can come, seg already its number.
++`default_nettype none
++module nds_combine_map (
++    input wire clk,
++    input wire moves,
++    input wire [6:0] k,
++    input wire [1:0] seg,
++    input wire [6:0] word,
++    input wire seg_start, take,
++    output wire [7:0] row,
++    output reg [6:0] dst = 0,
++    output wire we
++);
++    reg [7:0] off;
++    always @* case ({{moves, seg}})
++{NL.join(rows)}
++        default: off = 8'bx;
++    endcase
++    assign row = {{1'b0, k}} + off;
++    reg on = 0, turn;
++    always @* case ({{seg, word}})
++        {(',' + NL + '        ').join(edges)}: turn = 1;
++        default: turn = 0;
++    endcase
++    wire now = on ^ turn;
++    assign we = moves || now;
++    always @(posedge clk)
++        if (seg_start) begin
++            on <= 0;
++            dst <= moves || seg == 2'd0 ? 7'd{first[0]} : seg == 2'd1 ? 7'd{first[1]} : 7'd{first[2]};
++        end else if (take) begin
++            on <= now;
++            if (we) dst <= dst + 1'b1;
++            else if (seg == 2'd{js} && word == 7'd{jw - 1}) dst <= 7'd{jv};     // POKeMON's place is after RUN's
++        end
++endmodule
++`default_nettype wire""")
+diff --git a/sim/pocket/combine/model.py b/sim/pocket/combine/model.py
+new file mode 100644
+index 0000000..290eb52
+--- /dev/null
++++ b/sim/pocket/combine/model.py
+@@ -0,0 +1,34 @@
++"""Reference model of nds_video's combined layout (layout 3) for a run of frames."""
++import numpy as np
++def rng(*s): return [v for a,b in s for v in range(a,b+1)]
++CMD=[(rng((22,27),(84,147),(230,235)), rng((34,43),(70,91),(121,126))),      # FIGHT
++     (rng((0,11),(26,55),(66,79)),     rng((145,155),(163,176),(179,191))),  # BAG
++     (rng((88,99),(114,143),(156,167)),rng((152,166),(170,184),(184,191))),  # RUN
++     (rng((176,183),(190,243),(246,253)),rng((145,155),(163,176),(179,191)))]# POKeMON
++MOV=rng((25,32),(40,67),(72,78),(89,96),(104,131),(136,142))
++def classify(t,b,st):
++    mode,_,hold=st; s=lambda a,y,x:[int(v) for v in a[y,x]]
++    red=lambda p:p[0]>=46 and p[1]<30 and p[2]<30
++    blue=lambda p:p[2]>=38 and p[0]<28 and 23<=p[1]<50
++    orange=lambda p:p[0]>=46 and 28<=p[1]<50 and p[2]<28
++    grey=lambda p:23<=p[0]<50 and abs(p[0]-p[1])<3 and abs(p[0]-p[2])<3
++    if red(s(b,60,128)) and orange(s(b,160,40)) and blue(s(b,166,128)): return 1,red(s(b,27,2)),120
++    if all(blue(s(b,166,x)) for x in (40,128,216)): return 2,False,120
++    if (hold and grey(s(t,184,120)) and grey(s(t,184,200))) or (mode==3 and min(s(t,184,200))<59): return 3,False,120
++    return 0,False,max(hold-1,0)
++def x8(a): return (a<<2|a>>4).astype(np.uint8)                   # 6 bits as the live path sends them
++def x565(a):                                                      # the buffered path: RGB565
++    r,g,b=a[...,0]>>1,a[...,1],a[...,2]>>1
++    return np.stack([r<<3|r>>2,g<<2|g>>4,b<<3|b>>2],-1).astype(np.uint8)
++def run(frames):
++    """frames: 384x256x3 arrays, 8 bits. Yields (mode, 230x256x3)."""
++    st=(0,False,0)
++    for f in frames:
++        f=f>>2; t,b=f[:192],f[192:]; last=st[0]; st=classify(t,b,st); o=np.zeros((230,256,3),np.uint8)
++        o[:192]=x8(b if last==3 else t)
++        if last==2: o[144:]=x565(b[MOV])
++        elif st[0]==1:
++            x=0
++            for c,r in CMD: o[192:,x:x+len(c)]=x565(b[np.ix_(r,c)]); x+=len(c)
++            if st[1]: o[192:194,:76]=o[228:,:76]=o[192:,:2]=o[192:,74:76]=255
++        yield st[0],o
+diff --git a/sim/pocket/combine/run.sh b/sim/pocket/combine/run.sh
+new file mode 100755
+index 0000000..193eea1
+--- /dev/null
++++ b/sim/pocket/combine/run.sh
+@@ -0,0 +1,10 @@
++#!/bin/bash
++# sim/pocket/combine/run.sh FRAMES_DIR [LAYOUT]: nds_video's combined layout against model.py, every pixel of every
++# frame. FRAMES_DIR holds 256x384 PPMs (top screen over bottom) of consecutive frames; none are kept in the repository.
++set -e
++here=$(cd "$(dirname "$0")" && pwd); root=$here/../../..; w=$(mktemp -d); mkdir $w/out
++verilator --cc --exe --build -O3 -Wno-fatal -Wno-WIDTH --top-module nds_video -Mdir $w/obj $root/rtl/pocket/nds_combine.sv $root/rtl/pocket/nds_combine_map.sv $root/rtl/pocket/nds_video.sv $here/tb.cpp > $w/build.log 2>&1 || { tail -30 $w/build.log; exit 1; }
++$w/obj/Vnds_video ${2:-3} $w/out "$1"/*.ppm > $w/run.log
++echo "output in $w"
++[ "${2:-3}" = 3 ] || { tail -2 $w/run.log; exit 0; }
++python3 $here/check.py "$1" $w/out $w/run.log
+diff --git a/sim/pocket/combine/tb.cpp b/sim/pocket/combine/tb.cpp
+new file mode 100644
+index 0000000..5f5a9dd
+--- /dev/null
++++ b/sim/pocket/combine/tb.cpp
+@@ -0,0 +1,36 @@
++// Drives nds_video with recorded DS frames (256x384 PPMs, top screen over bottom) and writes what leaves for the
++// APF scaler.  usage: tb LAYOUT OUTDIR frame.ppm...   Prints each frame's DE lines and scaler slot.
++#include "Vnds_video.h"
++#include "verilated.h"
++#include <cstdio>
++#include <cstdlib>
++#include <vector>
++#include <string>
++#include <deque>
++typedef std::vector<unsigned char> V;
++static V rd(const char*p){FILE*f=fopen(p,"rb");int w,h,m;if(!f||fscanf(f,"P6 %d %d %d",&w,&h,&m)!=3)exit(2);fgetc(f);V d(w*h*3);if(fread(d.data(),1,d.size(),f)!=d.size())exit(3);fclose(f);return d;}
++int main(int c,char**v){
++  auto*t=new Vnds_video;int layout=atoi(v[1]);std::string out=v[2];std::vector<unsigned>mem(1<<22);srand(1);
++  std::vector<V>fr;for(int i=3;i<c;i++)fr.push_back(rd(v[i]));
++  t->reset=1;t->swap=1;t->layout_in=layout;t->clk=0;long cyc=0;
++  std::deque<unsigned>rq;int rwait=0,wwait=0;std::vector<unsigned>line;std::vector<std::vector<unsigned>>pic;int slot=-1,fidx=0;bool pde=false,pvs=false;
++  int vc=255,hc=0;const V*cur=&fr[0];int fi=-1;
++  auto flush=[&](){ if(fidx>0&&!pic.empty()){char p[300];snprintf(p,300,"%s/%04d.ppm",out.c_str(),fidx-1);FILE*f=fopen(p,"wb");int h=pic.size();fprintf(f,"P6\n256 %d\n255\n",h);int bad=0;for(auto&l:pic){if(l.size()!=256)bad++;for(int x=0;x<256;x++){unsigned q=x<(int)l.size()?l[x]:0xFF00FF;fputc(q>>16&255,f);fputc(q>>8&255,f);fputc(q&255,f);}}fclose(f);printf("frame %d lines %d badlen %d slot %d underruns %d\n",fidx-1,h,bad,slot,(int)t->underruns);}pic.clear();fidx++;};
++  while(fi<(int)fr.size()){
++    t->line_start=hc==0;t->vcount=vc;t->reset=cyc<20;
++    if(hc==0&&vc==0){fi++;if(fi<(int)fr.size())cur=&fr[fi];}
++    int px=hc-3100;t->px_valid=0;                       // both engines' line vc during its HBlank
++    if(vc<192&&px>=0&&px<1024&&(px&1)==0){int e=px>>9,x=(px>>1)&255;const unsigned char*q=&(*cur)[((e?192:0)+vc)*256*3+x*3];t->px_valid=1;t->px_eng=e;t->px_line=vc;t->px_x=x;t->px_rgb=(q[2]>>2)<<12|(q[1]>>2)<<6|q[0]>>2;}
++    if((cyc&3)==0)t->vid_t=!t->vid_t;
++    t->w_ack=0;if(t->w_req){if(wwait==0)wwait=4+rand()%20;else if(--wwait==0){mem[t->w_addr&0x3FFFFF]=t->w_data;t->w_ack=1;}}
++    t->r_ack=0;t->r_rvalid=0;
++    if(!rq.empty()){if(rwait>0)rwait--;else{t->r_rvalid=1;t->r_rdata=rq.front();rq.pop_front();}}
++    else if(t->r_req){if(rand()%6==0){t->r_ack=1;rwait=8+rand()%10;for(int i=0;i<4;i++)rq.push_back(mem[(t->r_addr+i)&0x3FFFFF]);}}
++    t->clk=1;t->eval();t->clk=0;t->eval();
++    if((cyc&3)==0){ // a clk_vid sample, midway between changes
++      if(t->vs&&!pvs)flush();
++      if(t->de)line.push_back(t->rgb);else if(pde){pic.push_back(line);line.clear();slot=t->rgb>>13;}
++      pde=t->de;pvs=t->vs;}
++    cyc++;if(++hc==4260){hc=0;if(++vc==263)vc=0;}
++  }
++  return 0;}
+diff --git a/sim/pocket/gbaslot/run.sh b/sim/pocket/gbaslot/run.sh
+new file mode 100755
+index 0000000..41062a2
+--- /dev/null
++++ b/sim/pocket/gbaslot/run.sh
+@@ -0,0 +1,7 @@
++#!/bin/bash
++# sim/pocket/gbaslot/run.sh: nds_gbaslot against a model cartridge. With "replay MODE ROM SAVE WANTED TRACE..." it runs a
++# game's logged cartridge accesses instead and compares the save they leave.
++set -e
++here=$(cd "$(dirname "$0")" && pwd); w=$(mktemp -d)
++verilator --cc --exe --build -O3 -Wno-fatal -Wno-WIDTH --top-module nds_gbaslot -Mdir $w $here/../../../rtl/pocket/nds_gbaslot.sv $here/tb.cpp > $w/log 2>&1 || { tail -30 $w/log; exit 1; }
++$w/Vnds_gbaslot "$@"
+diff --git a/sim/pocket/gbaslot/tb.cpp b/sim/pocket/gbaslot/tb.cpp
+new file mode 100644
+index 0000000..29e784b
+--- /dev/null
++++ b/sim/pocket/gbaslot/tb.cpp
+@@ -0,0 +1,94 @@
++// nds_gbaslot against a model of a GBA cartridge at its pins: a ROM with an address latch, and a 128 KiB Macronix
++// flash (ID, 4 KiB sector erase, byte program, banks). Checks data, what may write, and that no pin is driven twice.
++#include "Vnds_gbaslot.h"
++#include "verilated.h"
++#include <cstdio>
++#include <cstdlib>
++#include <vector>
++#include <cstring>
++#include <string>
++static Vnds_gbaslot*t; static std::vector<unsigned char> rom(1<<20), fl(1<<17); static bool present=true; static long cyc=0; static int errs=0;
++static unsigned lat=0; static bool pcs=1,prd=1,pwr=1; static int bank=0,st=0; static bool idm=false; static int adt=0,hit=0; static unsigned progs=0,erases=0; static int rdlow=0,minrd=1<<30,setup=0,minsetup=1<<30;
++#define FAIL(...) do{printf("FAIL cyc %ld: ",cyc);printf(__VA_ARGS__);puts("");errs++;}while(0)
++static void fwrite8(unsigned a,unsigned char d){ // flash commands
++  if(st==5){st=0; // program
++    fl[bank<<16|a]&=d;progs++;return;}
++  if(st==6){st=0;bank=d&1;return;}
++  if(d==0xF0){st=0;idm=false;return;}
++  if(a==0x5555&&d==0xAA&&(st==0)){st=1;return;} if(a==0x2AAA&&d==0x55&&st==1){st=2;return;}
++  if(st==2&&a==0x5555){st=0;if(d==0x90)idm=true;else if(d==0xA0)st=5;else if(d==0xB0)st=6;else if(d==0x80)st=10;return;}
++  if(st==10&&a==0x5555&&d==0xAA){st=11;return;} if(st==11&&a==0x2AAA&&d==0x55){st=12;return;}
++  if(st==12){st=0;if(d==0x30){memset(&fl[bank<<16|(a&0xF000)],0xFF,4096);erases++;}return;} st=0;}
++static std::vector<unsigned char> mem(1<<21); static int mwait=0; static long mops=0;   // the VRAM port's window (mode 3), answering late
++static void memtick(){t->m_ack=0;if(!t->m_req){mwait=0;return;}if(mwait==0){mwait=3+rand()%20;return;}if(--mwait)return;
++  unsigned a=t->m_addr*4u;mops++;if(!(a>=0xC0000&&a<0xE0000)&&!(a>=0xE1000&&a<0xE1200))FAIL("memory %x",a);
++  if(t->m_we){if(a>=0xE0000)FAIL("ROM written");for(int i=0;i<4;i++)if(t->m_be>>i&1)mem[a+i]=t->m_wdata>>i*8;}
++  t->m_rdata=mem[a]|mem[a+1]<<8|mem[a+2]<<16|(unsigned)mem[a+3]<<24;t->m_ack=1;}
++static void put(){for(int i=0;i<512;i++)mem[0xE1000+i]=rom[i];for(int i=0;i<131072;i++)mem[0xC0000+i]=fl[i];}
++static std::vector<unsigned char> got(){return {mem.begin()+0xC0000,mem.begin()+0xE0000};}
++static void tick(){
++  // the cartridge's drive
++  bool cs=t->cs_n||!t->on,cs2=t->cs2_n||!t->on,rd=t->rd_n,wr=t->wr_n; unsigned bus=t->ad_oe?t->ad_o:0xA5C3; unsigned hi=t->hi_oe?t->hi_o:0x5A;
++  bool romd=present&&!cs&&!rd, fld=present&&!cs2&&!rd;
++  if(romd){if(t->ad_oe||t->ad_dir)FAIL("AD driven against the ROM");bus=rom[lat*2]|rom[lat*2+1]<<8;}
++  if(fld){if(t->hi_oe||t->hi_dir)FAIL("data driven against the flash");if(!t->ad_oe)FAIL("no address for the flash");unsigned a=t->ad_o;hi=idm&&a<2?(a?0x09:0xC2):fl[bank<<16|a];}
++  if(t->ad_oe&&!t->ad_dir||t->hi_oe&&!t->hi_dir)FAIL("driving against an inward translator");
++  if(!rd&&!wr)FAIL("/RD and /WR together"); if(!t->cs_n&&!t->cs2_n)FAIL("both selects");
++  if(!t->on&&(!t->cs_n||!t->cs2_n||!rd||!wr||t->ad_oe||t->hi_oe))FAIL("pins move while off");
++  if(!rd)rdlow++;else{if(!prd&&rdlow<minrd)minrd=rdlow;rdlow=0;}
++  if(!cs&&pcs){if(!t->ad_oe||!t->hi_oe)FAIL("no address at /CS");lat=(t->hi_o<<16|t->ad_o)&(rom.size()/2-1);if(setup<minsetup)minsetup=setup;} setup=cs&&t->ad_oe?setup+1:0;
++  if(wr&&!pwr&&!cs2){if(!t->hi_oe)FAIL("no data at /WR");fwrite8(t->ad_o,t->hi_o);hit++;} if(!wr&&!cs)FAIL("ROM write strobe");
++  pcs=cs;prd=rd;pwr=wr; t->ad_i=bus;t->hi_i=hi; t->clk=1;t->eval();t->clk=0;t->eval();cyc++;memtick();t->eval();}
++static unsigned acc(bool we,unsigned a,int be,unsigned w=0){t->we=we;t->addr=a&0x3FFFFFF;t->be=be;t->wdata=w;t->req=1;int n=0;do{tick();if(++n>60000){FAIL("hang");break;}}while(!t->done);unsigned q=t->q;t->req=0;tick();tick();return q;}
++static unsigned char sb9(unsigned a){return acc(0,0x2000000|(a&~3u),15)>>(a&3)*8;}           // as the ARM9 reads a byte
++static unsigned char sb7(unsigned a){return acc(0,0x2000000|a,1<<(a&3))>>(a&3)*8;}             // as the ARM7 does
++static void wb(unsigned a,unsigned char d){acc(1,0x2000000|a,1<<(a&3),d*0x01010101u);}
++static void cmd(unsigned char d){wb(0x5555,0xAA);wb(0x2AAA,0x55);wb(0x5555,d);}
++#define CHK(c,...) do{if(!(c))FAIL(__VA_ARGS__);}while(0)
++static std::vector<unsigned char> load(const char*f){std::vector<unsigned char> v;FILE*p=fopen(f,"rb");if(!p){perror(f);exit(1);}int c;while((c=fgetc(p))!=EOF)v.push_back(c);fclose(p);return v;}
++// tb replay MODE ROM SAVE WANTED TRACE...: a game's accesses as an emulator logged them (R/r/w address value cCPU)
++static int replay(int n,char**v){rom=load(v[3]);fl=load(v[4]);auto want=load(v[5]);auto was=fl;long nr=0,nw=0,bad=0;t->rst=1;t->eval();for(int i=0;i<10;i++)tick();t->rst=0;t->mode=atoi(v[2]);bool file=t->mode==3;if(file)put();for(int i=0;i<4;i++)tick();
++  for(int k=6;k<n;k++){FILE*f=fopen(v[k],"r");char c;unsigned a,d,cpu;while(fscanf(f," %c %x %x c%u",&c,&a,&d,&cpu)==4){a&=0x3FFFFFF;
++    if(c=='R'){unsigned q=acc(0,a,cpu?(a&2?12:3):15)>>((a&2)*8)&0xFFFF;nr++;bad+=q!=d;}
++    else if(c=='r'){unsigned q=cpu?sb7(a&0xFFFF):sb9(a&0xFFFF);nr++;bad+=q!=d;if(q!=d&&bad<6)printf("%s read %x: %x, the emulator %x\n",v[k],a,q,d);}
++    else if(c=='w'){wb(a&0xFFFF,d);nw++;}else acc(1,a,a&2?12:3,d*0x10001u);}fclose(f);}
++  if(file)fl=got();
++  printf("mode %s: %ld reads (%ld differ), %ld writes, %u bytes programmed, %u sectors erased; save %s the emulator's, %s the original; %.2f s of bus time; errors %d\n",v[2],nr,bad,nw,progs,erases,fl==want?"equals":"differs from",fl==was?"equals":"differs from",cyc/67.03e6,errs);return errs!=0;}
++int main(int argc,char**argv){t=new Vnds_gbaslot;if(argc>1&&std::string(argv[1])=="replay")return replay(argc,argv);srand(3);for(auto&b:rom)b=rand();for(auto&b:fl)b=rand();rom[0xB2]=0x96;std::vector<unsigned char> keep=fl;
++  auto w32=[&](unsigned a){return rom[a]|rom[a+1]<<8|rom[a+2]<<16|(unsigned)rom[a+3]<<24;};
++  t->rst=1;t->eval();for(int i=0;i<10;i++)tick();t->rst=0;t->mode=0;tick();tick();
++  CHK(acc(0,0,15)==~0u,"off reads ones");cmd(0x90);CHK(hit==0,"off writes");
++  t->mode=1;for(int i=0;i<4;i++)tick();
++  for(int i=0;i<3000;i++){unsigned a=(rand()&0xFFFFC);CHK(acc(0,a,15)==w32(a),"rom word %x",a);a|=(rand()&1)*2;unsigned h=acc(0,a,a&2?12:3);CHK((h>>((a&2)*8)&0xFFFF)==(unsigned)(rom[a]|rom[a+1]<<8),"rom half %x",a);}
++  for(int i=0;i<3000;i++){unsigned a=rand()&0xFFFF;CHK(sb9(a)==fl[a],"save byte (ARM9) %x",a);CHK(sb7(a)==fl[a],"save byte (ARM7) %x",a);}
++  rom[0xAC]='X';rom[0xAD]='X';acc(0,0xAC,15);acc(0,0xB0,15);cmd(0x90);CHK(hit==0,"read only writes to a cartridge that may have save RAM");
++  // read only with a Pokemon cartridge: identifies, changes banks, and nothing can alter the save
++  rom[0xAC]='B';rom[0xAD]='P';acc(0,0xAC,15);cmd(0x90);CHK(sb9(0)==0xC2&&sb9(1)==0x09,"flash ID, read only");cmd(0xF0);CHK(sb9(0)==fl[0],"ID left");
++  cmd(0xB0);wb(0,1);CHK(sb9(0x77)==fl[0x10077],"bank 1, read only");cmd(0xB0);wb(0,0);
++  for(int i=0;i<20000;i++){static const unsigned char D[]={0xAA,0x55,0x90,0xA0,0x80,0x30,0x10,0xB0,0xF0,0,1};static const unsigned A[]={0x5555,0x2AAA,0,0x3000,0x5000};
++    if(i&1){cmd(D[rand()%11]);wb(A[rand()%5],D[rand()%11]);}else if(rand()%8==0)acc(1,0x2000000|A[rand()%5],rand()&15,rand());else wb(rand()&0xFFFF,rand());}
++  for(int i=0;i<200;i++){cmd(0xA0);wb(i,0);cmd(0x80);wb(0x5555,0xAA);wb(0x2AAA,0x55);wb(0x3000,0x30);wb(0x5555,0x10);}
++  CHK(fl==keep&&!progs&&!erases,"read only changed the save");cmd(0xF0);cmd(0xB0);wb(0,0);hit=0;
++  t->mode=0;for(int i=0;i<4;i++)tick();t->mode=2;for(int i=0;i<4;i++)tick();
++  cmd(0x90);CHK(hit==0,"writes before the header was read");
++  rom[0xB2]=0x97;acc(0,0xB0,15);cmd(0x90);CHK(hit==0,"writes with a wrong header");
++  rom[0xB2]=0x96;acc(0,0xB0,15);cmd(0x90);CHK(hit==3,"ID command");CHK(sb9(0)==0xC2&&sb9(1)==0x09,"flash ID");wb(0x5555,0xF0);
++  acc(1,0x12345,15,0xFFFFFFFF);                                                                 // a ROM write: dropped
++  // what a migration does: choose a bank, erase a sector, program it, read it back; the rest of the save untouched
++  for(int b=0;b<2;b++){cmd(0xB0);wb(0,b);unsigned s=0x3000+b*0x9000;cmd(0x80);wb(0x5555,0xAA);wb(0x2AAA,0x55);wb(s,0x30);
++    for(int i=0;i<4096;i++)CHK(i%97||sb9(s+i)==0xFF,"erased");
++    for(int i=0;i<4096;i++){cmd(0xA0);wb(s+i,(i*7+b)&255);keep[b<<16|(s+i)]=(i*7+b)&255;}
++    for(int i=0;i<4096;i++)CHK(sb9(s+i)==((i*7+b)&255),"programmed");}
++  CHK(fl==keep,"the rest of the save changed");CHK(progs==8192&&erases==2,"progs %u erases %u",progs,erases);
++  present=false;acc(0,0xB0,15);hit=0;cmd(0x90);CHK(hit==3||hit==0,"x");                            // pulled out: nothing hangs
++  // the files in place of a cartridge
++  t->mode=0;for(int i=0;i<4;i++)tick();for(auto&b:fl)b=rand();keep=fl;put();t->mode=3;for(int i=0;i<4;i++)tick();present=true;hit=0;
++  for(int i=0;i<2000;i++){unsigned a=rand()&0x1FC;CHK(acc(0,a,15)==w32(a),"file rom %x",a);}CHK(acc(0,0x200,15)==~0u&&acc(0,0xFFFFFC,15)==~0u,"past the ROM's start");
++  cmd(0x90);CHK(sb9(0)==0xC2&&sb7(1)==0x09,"file ID");CHK(sb9(5)==keep[5],"beside the ID");cmd(0xF0);CHK(sb9(0)==keep[0],"file ID left");
++  wb(0x1234,0);wb(0x5555,0xA0);wb(0x10,0);cmd(0x30);CHK(got()==keep,"written without its command");
++  for(int b=0;b<2;b++){cmd(0xB0);wb(0,b);unsigned s=0x3000+b*0xC000;for(int i=0;i<999;i++){unsigned a=rand()&0xFFFF;CHK(sb9(a)==keep[b<<16|a]&&sb7(a)==keep[b<<16|a],"file save %x",a);}
++    cmd(0x80);wb(0x5555,0xAA);wb(0x2AAA,0x55);wb(s,0x30);for(int i=0;i<4096;i++){CHK(sb9(s+i)==0xFF,"file erased");keep[b<<16|(s+i)]=0xFF;}CHK(got()==keep,"file erase beyond its sector");
++    for(int i=0;i<4096;i++){cmd(0xA0);wb(s+i,(i*5+b)&255);keep[b<<16|(s+i)]=(i*5+b)&255;}CHK(got()==keep,"file programmed");}
++  CHK(hit==0&&!t->on,"pins used with files");t->mode=0;for(int i=0;i<4;i++)tick();t->mode=2;for(int i=0;i<4;i++)tick();present=false;
++  long c0=cyc;acc(0,0,15);long c1=cyc;acc(0,0x2000000,15);long c2=cyc;
++  printf("/RD low %d clk, address before /CS %d clk, ROM word %ld clk, save word %ld clk, errors %d\n",minrd,minsetup,c1-c0,c2-c1,errs);return errs!=0;}
+diff --git a/sim/pocket_ds/run.py b/sim/pocket_ds/run.py
+index 88ee938..8df08cb 100755
+--- a/sim/pocket_ds/run.py
++++ b/sim/pocket_ds/run.py
+@@ -30,7 +30,7 @@ RTL = ['arm/arm_pkg.sv', 'arm/arm_regfile.sv', 'arm/arm_mul.sv', 'arm/arm_thumb.
+        'ds/nds_cart.sv', 'ds/nds_spi.sv', 'ds/nds_rtc.sv', 'ds/nds_wifi.sv', 'ds/nds_wifi_mc.sv', 'ds/nds_top.sv',
+        'pocket/nds_sig.sv', 'pocket/nds_cdc.sv', 'pocket/nds_sdram_mc.sv', 'pocket/nds_sdram_bus.sv', 'pocket/nds_apf_host.sv', 'pocket/nds_save_read.sv',
+        'pocket/nds_cart_cache.sv', 'pocket/nds_cart_scpu.sv', 'pocket/nds_bport_share.sv', 'pocket/nds_diag.sv', 'pocket/nds_diag_lat.sv', 'pocket/nds_diag_xmem.sv', 'pocket/nds_bus_tests.sv', 'pocket/nds_log.sv', 'pocket/psx_pocket_pad_combo.sv',
+-       'pocket/nds_controls.sv', 'pocket/nds_x2b.sv', 'pocket/nds_psram.sv', 'pocket/nds_video.sv', 'pocket/nds_audio_interp.sv', 'pocket/nds_sram.sv', 'pocket/core_top_ds.sv',
++       'pocket/nds_controls.sv', 'pocket/nds_x2b.sv', 'pocket/nds_psram.sv', 'pocket/nds_gbaslot.sv', 'pocket/nds_combine.sv', 'pocket/nds_combine_map.sv', 'pocket/nds_video.sv', 'pocket/nds_audio_interp.sv', 'pocket/nds_sram.sv', 'pocket/core_top_ds.sv',
+        'mem/psx_sdram_ctrl.sv', 'mem/psx_psram_pair.sv', 'mem/psx_pq_psram.sv',
+        'apf/core_bridge_cmd_lean.v', 'apf/common.v', 'apf/sound_i2s.sv'] + \
+     ['serv/' + f + '.v' for f in ('serv_aligner serv_alu serv_bufreg2 serv_bufreg serv_compdec serv_csr serv_ctrl serv_debug '
+diff --git a/sim/pocket_ds/tb_ds_pocket.sv b/sim/pocket_ds/tb_ds_pocket.sv
+index 9e8fba7..d99f31d 100644
+--- a/sim/pocket_ds/tb_ds_pocket.sv
++++ b/sim/pocket_ds/tb_ds_pocket.sv
+@@ -154,12 +154,14 @@ module tb_ds_pocket;
+         for (integer n = 0; n < 100000 && result[31:16] !== 16'h4F4B; n++) read_reg(32'hF800_0000, result);
+         if (result[31:16] != 16'h4F4B) $fatal(1, "APF host command %h result %h", command, result);
+     endtask
++    reg [31:0] gsv [0:33791], grm [0:1023];       // the GBA slot's files (+gsv= +gsvsize=, +grom=: the ROM's first 4 KiB)
++    integer ssg = 0, ssr = 0;
+     task automatic load_slot(input [15:0] id, input [31:0] base, input integer size, input integer which);
+         write_reg(32'hF800_0020, {16'b0, id});
+         write_reg(32'hF800_0024, size);
+         host_command(16'h0082);
+         for (integer n = 0; n < size / 4; n++)
+-            write_data(base + n*4, which == 0 ? b9[n] : which == 1 ? b7[n] : which == 2 ? fw[n] : which == 4 ? bt[n] : sv[n]);
++            write_data(base + n*4, which == 0 ? b9[n] : which == 1 ? b7[n] : which == 2 ? fw[n] : which == 4 ? bt[n] : which == 5 ? gsv[n] : which == 6 ? grm[n] : sv[n]);
+     endtask
+     // the ROM cache's target reads (0x0180): by default the fast host (60
+     // clocks, then wspace a word), so scene imports release in time.
+@@ -217,6 +219,8 @@ module tb_ds_pocket;
+         void'($value$plusargs("wspace=%d", wspace));
+         if (twspace < 0) twspace = wspace;
+         if ($value$plusargs("sav=%s", fname)) begin $readmemh(fname, sv); void'($value$plusargs("savsize=%d", ssv)); end
++        if ($value$plusargs("gsv=%s", fname)) begin $readmemh(fname, gsv); void'($value$plusargs("gsvsize=%d", ssg)); end
++        if ($value$plusargs("grom=%s", fname)) begin $readmemh(fname, grm); ssr = 4096; end
+         repeat (400) @(negedge clk_74a);
+         write_reg(32'hF800_2000, 32'd1); write_reg(32'hF800_2004, romsize);
+         write_reg(32'hF800_2008, 32'd2); write_reg(32'hF800_200C, s9);
+@@ -226,6 +230,10 @@ module tb_ds_pocket;
+         write_reg(32'hF800_2028, 32'd5); write_reg(32'hF800_202C, 32'd0);
+         write_reg(32'hF800_2030, 32'd10); write_reg(32'hF800_2034, ssv);   // the save (docs/saves.md)
+         write_reg(32'hF800_2038, 32'd12); write_reg(32'hF800_203C, 32'd12288);   // the boot ROM (package.py: last)
++        write_reg(32'hF800_2040, 32'd13); write_reg(32'hF800_2044, ssr);
++        write_reg(32'hF800_2048, 32'd14); write_reg(32'hF800_204C, ssg);
++        if (ssr) load_slot(16'd13, 32'h7600_0000, ssr, 6);
++        if (ssg) load_slot(16'd14, 32'h7400_0000, ssg, 5);
+         if (ssv) load_slot(16'd10, 32'h6000_0000, ssv, 3);
+         load_slot(16'd2, 32'h1000_0000, s9, 0);
+         load_slot(16'd3, 32'h1010_0000, s7, 1);
+@@ -245,6 +253,8 @@ module tb_ds_pocket;
+             // +aspect=N: the Core Setting "Aspect Ratio" (0 Original, 1 Fill Screen: slot 6 stacked, 7 one screen)
+             if ($value$plusargs("aspect=%d", rot)) write_reg(32'h5000_002C, rot);
+             // +gest_a/b/x/y=N: the Core Settings "A/B/X/Y in Touch Mode" (tools/ds/settings.py)
++            // +gbaslot=N: the Core Setting "GBA Slot"
++            if ($value$plusargs("gbaslot=%d", rot)) write_reg(32'h5000_0030, rot);
+             if ($value$plusargs("gest_a=%d", rot)) write_reg(32'h5000_001C, rot);
+             if ($value$plusargs("gest_b=%d", rot)) write_reg(32'h5000_0020, rot);
+             if ($value$plusargs("gest_x=%d", rot)) write_reg(32'h5000_0024, rot);
+@@ -961,6 +971,9 @@ module tb_ds_pocket;
+             read_reg(32'hF800_2034, size);
+             $display("save: size word %0d, %0d bytes loaded", size, ssv);
+             win = 32'h6000_0000;
++        end else if (slot == 14) begin          // (the GBA slot's save, +gsvout=FILE)
++            read_reg(32'hF800_204C, size);
++            win = 32'h7400_0000;
+         end else begin
+             integer w;
+             w = 32'h2_0000;
+@@ -1073,6 +1086,13 @@ module tb_ds_pocket;
+             wait (!serving);
+             save_quit(path);
+         end
++        if ($value$plusargs("gsvout=%s", fname)) begin
++            string path;
++            path = $sformatf("%0s", fname);
++            stop_serving = 1;
++            wait (!serving);
++            save_quit(path, 14);
++        end
+         if ($value$plusargs("diagout=%s", fname)) begin
+             string path;
+             path = $sformatf("%0s", fname);
+diff --git a/sw/tests/gbaslot/arm7.c b/sw/tests/gbaslot/arm7.c
+new file mode 100644
+index 0000000..c08ca6c
+--- /dev/null
++++ b/sw/tests/gbaslot/arm7.c
+@@ -0,0 +1,17 @@
++/* hello.nds, ARM7: send one word through the IPC FIFO, then idle. */
++#include "../common/ds.h"
++#include "../common/ipc.h"
++
++extern char _start[];
++
++int main(void)
++{
++    MB->cmd = 0;
++    MB->ack = 0;
++    MB->val[0] = (u32)_start;
++    IPCFIFOCNT = FIFO_ENABLE | FIFO_ERROR | FIFO_SEND_CLEAR;
++    IPCFIFOSEND = 0x1234ABCD;
++    IPCSYNC = A7_READY << 8;
++    for (;;)
++        ;
++}
+diff --git a/sw/tests/gbaslot/arm9.c b/sw/tests/gbaslot/arm9.c
+new file mode 100644
+index 0000000..0069c9a
+--- /dev/null
++++ b/sw/tests/gbaslot/arm9.c
+@@ -0,0 +1,31 @@
++/* gbaslot.nds, ARM9: the GBA slot as the Pokemon games use it: the header, the flash's ID, a save byte in each bank, then
++   one sector erased and 64 bytes programmed. For sim/pocket_ds with +gbaslot=3 +grom= +gsv= (nds_gbaslot mode 3): the ROM
++   is words 0x47424100 + n with the header's 0x96, the save words 0x53560000 + n. */
++#include "../common/con.h"
++#include "../common/results.h"
++#define S 0x0A000000
++static void cmd(u32 c) { R8(S + 0x5555) = 0xAA; R8(S + 0x2AAA) = 0x55; R8(S + 0x5555) = c; }
++static void bank(u32 b) { cmd(0xB0); R8(S) = b; }
++static u32 w8(u32 a) { return R8(a) | R8(a + 1) << 8 | R8(a + 2) << 16 | (u32)R8(a + 3) << 24; }
++int main(void)
++{
++    con_init();
++    res_begin("GBA SLOT, FILES", 9);
++    res_check(0, "rom word", R32(0x08000004), 0x47424101);
++    res_check(1, "rom half", R16(0x080000B2), 0x0096);
++    res_check(2, "rom last", R32(0x080001FC), 0x4742417F);
++    cmd(0x90);
++    res_check(3, "id", R8(S) | R8(S + 1) << 8, 0x09C2);
++    cmd(0xF0);
++    res_check(4, "bank 0", w8(S + 0x1230), 0x5356048C);
++    bank(1);
++    res_check(5, "bank 1", w8(S + 0x1230), 0x5356448C);
++    cmd(0x80); R8(S + 0x5555) = 0xAA; R8(S + 0x2AAA) = 0x55; R8(S + 0x3000) = 0x30;
++    res_check(6, "erased", w8(S + 0x3FFC) & w8(S + 0x3000), 0xFFFFFFFF);
++    for (u32 i = 0; i < 64; i++) { cmd(0xA0); R8(S + 0x3000 + i) = i ^ 0x5A; }
++    res_check(7, "programmed", w8(S + 0x3004), 0x5D5C5F5E);
++    res_check(8, "beside", w8(S + 0x4000), 0x53565000);
++    bank(0);
++    res_finish();
++    for (;;) wait_vblank();
++}
+diff --git a/sw/tests/tests.mk b/sw/tests/tests.mk
+index 4113086..80f2e0a 100644
+--- a/sw/tests/tests.mk
++++ b/sw/tests/tests.mk
+@@ -5,7 +5,7 @@
+ 
+ DT        := build/ds-tests
+ DT_SRC    := sw/tests
+-DT_ROMS   := hello irq sys cart g3d plane cputime latch win dmacpu g3dtex affdma dmau unitmem unitgx unita7 unitcpu
++DT_ROMS   := hello irq sys cart g3d plane cputime latch win dmacpu g3dtex affdma dmau unitmem unitgx unita7 unitcpu gbaslot
+ DT_A7_w   := 0x037F8000
+ DT_A7_m   := 0x02380000
+ DT_CODE_hello := TSHE
+@@ -25,6 +25,7 @@ DT_CODE_unitmem := TSUM
+ DT_CODE_unitgx := TSUG
+ DT_CODE_unita7 := TSU7
+ DT_CODE_unitcpu := TSUC
++DT_CODE_gbaslot := TSGS
+ DT_PAT_cart   := --pattern 0x20000:0x10000
+ 
+ DT_CF     := -O2 -marm -ffreestanding -fno-builtin -nostdlib -fno-pic -mfloat-abi=soft \
+diff --git a/tools/ds/package.py b/tools/ds/package.py
+index 5076176..c257fa4 100644
+--- a/tools/ds/package.py
++++ b/tools/ds/package.py
+@@ -35,7 +35,7 @@ def art(png, size):
+     return (ROOT / 'support/pocket-art' / png).with_suffix('.bin').read_bytes()
+ 
+ ROOT = Path(__file__).resolve().parents[2]
+-CORE = 'GuardianSoul.NintendoDS'
++CORE = 'breezybeedrill83.NintendoDS'   # a fork's own name: installs beside GuardianSoul's core
+ PLATFORM = 'nds'  # the maintainer 2026-11-06: as the other cores (gba, n64); the release's platform
+ LOG_FILE = 'nds-log.bin'
+ LOG_BYTES = 516                 # rtl/pocket/core_top_ds.sv's log: 128 words + 4 spare
+@@ -76,7 +76,7 @@ def main():
+     desc = next((a.split('=', 1)[1] for a in sys.argv[3:] if a.startswith('--desc=')),
+                 'Nintendo DS (NDS_Pocket Phase 2: CPUs, system, 2D; no 3D or sound yet)')
+     if diag:
+-        CORE = 'GuardianSoul.NintendoDSDiag'
++        CORE = 'breezybeedrill83.NintendoDSDiag'
+     rbf, out = Path(sys.argv[1]), Path(sys.argv[2])
+     original = rbf.read_bytes()
+     if len(original) < 10000:
+@@ -90,6 +90,11 @@ def main():
+     core = sd / 'Cores' / CORE
+     core.mkdir(parents=True)
+     (core / 'bitstream.rbf_r').write_bytes(reversed_rbf)
++    # the Boot ROM slot's image, as sim/pocket_ds/run.py puts it together: the boot ROM, then SERV's firmware at 8 KiB
++    boot, scpu = (ROOT / 'sw/boot/bootrom.bin').read_bytes(), (ROOT / 'sw/scpu/cache.bin').read_bytes()
++    own = sd / 'Assets' / PLATFORM / CORE
++    own.mkdir(parents=True)
++    (own / 'nds_boot.bin').write_bytes(boot.ljust(8192, b'\0') + scpu.ljust(4096, b'\0'))
+     (core / 'icon.bin').write_bytes(art('core-icon.png', (36, 36)))
+ 
+     def write(name, value):
+@@ -98,10 +103,10 @@ def main():
+         'magic': 'APF_VER_1',
+         'metadata': {'platform_ids': [PLATFORM], 'shortname': 'NintendoDSDiag' if diag else 'NintendoDS',
+                      'description': desc,
+-                     'author': 'GuardianSoul', 'url': 'https://github.com/GuardianSoul/openfpga-NintendoDS', 'version': VERSION, 'date_release': '2026-10-23'},
++                     'author': 'breezybeedrill83', 'url': 'https://github.com/breezybeedrill83/openfpga-NintendoDS', 'version': VERSION, 'date_release': '2026-10-23'},
+         'framework': {'target_product': 'Analogue Pocket', 'version_required': '1.1',
+                       'sleep_supported': False, 'dock': {'supported': True, 'analog_output': False},
+-                      'hardware': {'link_port': False, 'cartridge_adapter': -1}},
++                      'hardware': {'link_port': False, 'cartridge_adapter': 0}},
+         'cores': [{'name': 'default', 'id': 0, 'filename': 'bitstream.rbf_r'}]}})
+     # Slot order matters: the core writes the log's size into data-table word
+     # 9 (slot 4) and finds the others by ID.
+@@ -128,7 +133,13 @@ def main():
+         # last, so no data-table position above moves: the boot ROM image (core_top_ds BOOT_SRAM), shipped in
+         # Assets/nds/GuardianSoul.NintendoDS/ (the core's own folder, so Assets/nds/common stays the user's; parameters bit 1 asks for that folder)
+         + [{'name': 'Boot ROM', 'id': 12, 'required': True, 'parameters': '0x0A', 'filename': 'nds_boot.bin',
+-            'size_exact': 12288, 'address': '0x10300000'}]}})
++            'size_exact': 12288, 'address': '0x10300000'},
++           # the GBA slot's files (GBA Slot: ROM File). The ROM is picked in the menu (bit 0), kept (bit 9), and the
++           # core starts over with it (bit 7); the save is Saves/nds/common/<DS game>.gsv, written back on quit
++           {'name': 'GBA ROM', 'id': 13, 'required': False, 'parameters': '0x289', 'extensions': ['gba'],
++            'size_maximum': '0x2000000', 'address': '0x76000000'},
++           {'name': 'GBA Save', 'id': 14, 'required': False, 'parameters': '0x84', 'nonvolatile': True,
++            'extensions': ['gsv'], 'size_maximum': '0x21000', 'address': '0x74000000'}]}})
+     # slot 0: stacked (256 x 384, two 4:3 screens); slot 1: one screen
+     write('video.json', {'video': {'magic': 'APF_VER_1', 'scaler_modes': [
+         {'width': 256, 'height': 384, 'aspect_w': 2, 'aspect_h': 3, 'rotation': 0, 'mirror': 0},
+@@ -142,7 +153,6 @@ def main():
+         {'width': 256, 'height': 192, 'aspect_w': 4, 'aspect_h': 3, 'rotation': 90, 'mirror': 0},
+         # Core Setting "Aspect Ratio: Fill Screen" (nds_video): top only or bottom only, unrotated, at the Pocket's
+         # own 10:9 and 16:9 docked, as openfpga-PlayStation's Fill modes; stacked and rotated layouts keep their shape
+-        # (APF takes 8 modes: 7 is free)
+         {'width': 256, 'height': 192, 'aspect_w': 10, 'aspect_h': 9, 'dock_aspect_w': 16, 'dock_aspect_h': 9,
+          'rotation': 0, 'mirror': 0}]}})
+     write('input.json', {'input': {'magic': 'APF_VER_1', 'controllers': [
+diff --git a/tools/ds/settings.py b/tools/ds/settings.py
+index 2af7cb4..d19e080 100644
+--- a/tools/ds/settings.py
++++ b/tools/ds/settings.py
+@@ -62,13 +62,18 @@ SETTINGS = [
+     # ids 3 and 5 were earlier speed sets, so a new id resets saved positions)
+     ('Touch: Cursor Speed', 6, 0x5000_0008, 2, 2, 1, [
+         (0, 'Slow'), (1, 'Normal'), (2, 'Fast')]),
++    # GBA Slot (nds_gbaslot): the Pocket's cartridge slot as the DS's GBA slot. Off until asked for; Read and
++    # Write lets a game change the cartridge's own save (migration takes the Pokemon off it); Read Only is enough for
++    # dual-slot wild Pokemon. ROM File: the files of data.json's GBA ROM and GBA Save slots
++    ('GBA Slot', 18, 0x5000_0030, 20, 2, 0, [
++        (0, 'Off'), (1, 'Cart: Read Only'), (2, 'Cart: Read + Write'), (3, 'ROM File')]),
+     # A/B/X/Y in touch mode (2026-11-06, nds_controls.sv): a game button, the pen, or a gesture drawn
+     # from the cursor; A is the pen and B/X/Y reach the game by default, as before. Named "Touch: A
+     # Button" etc. (2026-11-06); the RTL keeps the SET_A_IN_TOUCH_MODE_* names (TAGS)
+ ] + [(f'Touch: {b} Button', vid, addr, bit, 3, dv, GESTURES)
+      for b, vid, addr, bit, dv in [('A', 11, 0x5000_001C, 6, 1), ('B', 12, 0x5000_0020, 9, 0),
+                                    ('X', 13, 0x5000_0024, 12, 0), ('Y', 14, 0x5000_0028, 15, 0)]]
+-PACKET_BITS = 20
++PACKET_BITS = 22
+ MAX_LABEL = 19   # 18 until "Touch: Cursor Speed" (2026-11-06); the menu showed 19 in #217
+ # RTL names of settings renamed in the menu, so the header's localparams stay put
+ TAGS = {f'Touch: {b} Button': f'{b}_IN_TOUCH_MODE' for b in 'ABXY'} | {'Touch: Cursor Speed': 'CURSOR_SPEED',
