@@ -1,0 +1,167 @@
+diff --git a/rtl/pocket/nds_combine.sv b/rtl/pocket/nds_combine.sv
+index 57da62b..dc8f809 100644
+--- a/rtl/pocket/nds_combine.sv
++++ b/rtl/pocket/nds_combine.sv
+@@ -16,7 +16,8 @@ module nds_combine (
+     output reg [1:0] kind = 0,              // 1 a prompt's two buttons (YES/NO, "Use next Pokemon" ...), 2 the first battle's
+                                             // FIGHT, the only button there, 3 HeartGold's and SoulSilver's YES/NO outside battles
+     output reg sel = 0,                     // FIGHT, or one of the prompt's, is the chosen one
+-    output reg sel_no = 0                   // ... the prompt's lower one
++    output reg sel_no = 0,                  // ... the prompt's lower one
++    output reg ball = 0                     // FIGHT's button says BALL (Safari Zone, Pal Park): no icon, its label in the middle
+ );
+     wire [5:0] r = px_rgb[5:0], g = px_rgb[11:6], b = px_rgb[17:12];
+     // Diamond and Pearl draw the same panels with darker insides, always the same shades: FIGHT and YES {38, 20, 20},
+@@ -29,7 +30,7 @@ module nds_combine (
+     wire [6:0] rg = {1'b0, r} - {1'b0, g} + 7'd2, rb = {1'b0, r} - {1'b0, b} + 7'd2;
+     wire grey   = r >= 6'd23 && r < 6'd50 && rg < 7'd5 && rb < 7'd5;
+     reg s_red = 0, s_r2 = 0, s_b0 = 0, s_b1 = 0, s_b2 = 0, s_sel = 0, s_g0 = 0, s_g1 = 0, s_w = 0, s_ob = 0, s_y = 0, s_n = 0, s_gap = 0,
+-        s_c0 = 0, s_c1 = 0, s_mark = 0, s_green = 0, s_q0 = 0, s_q1 = 0;
++        s_c0 = 0, s_c1 = 0, s_mark = 0, s_green = 0, s_q0 = 0, s_q1 = 0, s_ball = 0;
+     // Outside battles, HeartGold and SoulSilver: their menu is on the touch screen, at rest {6, 50, 28} at its left; while it
+     // is in use a curtain {56, 58, 58} covers the top screen's foot. A message that waits for the touch screen has a mark
+     // {62, 46, 48} in its box, on for 48 frames and off for 16 (Diamond, Pearl and Platinum too: the introduction, names).
+@@ -46,6 +47,7 @@ module nds_combine (
+             {8'd60, 8'd128}:  s_red <= red;
+             {8'd130, 8'd40}:  s_ob <= blue;
+             {8'd60, 8'd48}:   s_r2 <= red;      // (the Bag's Poke Ball, outside battles, is red at x 128 alone)
++            {8'd83, 8'd113}:  s_ball <= red;    // the F of FIGHT
+             {8'd85, 8'd20}:   s_q0 <= grey;     // the lower halves of the white YES and NO
+             {8'd133, 8'd20}:  s_q1 <= grey;
+             {8'd100, 8'd10}:  s_green <= rest;
+@@ -66,6 +68,7 @@ module nds_combine (
+     end
+     wire is_ask = s_red && s_ob, is_fight = s_red && s_r2 && !s_ob;
+     wire is_four = s_b0 && s_b1 && s_b2, is_mov = is_four && !s_gap;       // else a double battle's targets: the whole page
++    reg [1:0] lone = 0;                     // FIGHT has been alone: the other buttons can come two frames after it
+     wire battle = is_ask || is_fight || is_four;
+     wire is_yn = !battle && hold == 0 && (s_mark || mk > 5'd1) && s_q0 && s_q1;
+     wire is_look = s_green ? s_c0 && s_c1 : look;
+@@ -74,11 +77,12 @@ module nds_combine (
+     wire is_page = is_look || is_bag || (is_mk2 && !s_green);
+     assign cmd = mode == 2'd1;
+     always @(posedge clk)
+-        if (reset || !en) begin mode <= 0; hold <= 0; ask <= 0; kind <= 0; sel <= 0; sel_no <= 0; look <= 0; mk <= 0; mk2 <= 0; end
++        if (reset || !en) begin mode <= 0; hold <= 0; ask <= 0; kind <= 0; sel <= 0; sel_no <= 0; look <= 0; mk <= 0; mk2 <= 0; lone <= 0; ball <= 0; end
+         else if (frame_end) begin
+             ask <= is_ask || is_yn || !s_b1; kind <= {!is_ask, is_ask || is_yn};
+             sel <= is_ask ? s_y || s_n : is_fight && s_b1 && s_sel; sel_no <= s_n;
+-            mode <= is_ask || is_fight || is_yn ? 2'd1 : is_mov ? 2'd2 : is_four || is_page ? 2'd3 : 2'd0;
++            lone <= is_fight && !s_b1 ? {lone[0], 1'b1} : 2'd0; ball <= s_ball;
++            mode <= is_ask || (is_fight && (s_b1 || lone[1])) || is_yn ? 2'd1 : is_mov ? 2'd2 : is_four || is_page ? 2'd3 : 2'd0;
+             look <= is_look;
+             if (s_mark) mk <= 5'd17; else if (mk != 0) mk <= mk - 1'b1;
+             mk2 <= is_mk2 && !battle && !is_yn && !is_look && !is_bag;
+diff --git a/rtl/pocket/nds_combine_map.sv b/rtl/pocket/nds_combine_map.sv
+index 87af7dd..09078f3 100644
+--- a/rtl/pocket/nds_combine_map.sv
++++ b/rtl/pocket/nds_combine_map.sv
+@@ -9,6 +9,7 @@
+ module nds_combine_map (
+     input wire clk,
+     input wire moves,
++    input wire ball,                        // FIGHT's middle part is cut 12 pixels further right
+     input wire [6:0] k,
+     input wire [1:0] seg,
+     input wire [6:0] word,
+@@ -30,12 +31,13 @@ module nds_combine_map (
+     assign row = {1'b0, k} + off;
+     reg on = 0, turn;
+     always @* case ({seg, word})
+-        {2'd0, 7'd11}, {2'd0, 7'd14}, {2'd0, 7'd42}, {2'd0, 7'd74}, {2'd0, 7'd115}, {2'd0, 7'd118},
++        {2'd0, 7'd11}, {2'd0, 7'd14}, {2'd0, 7'd115}, {2'd0, 7'd118},
+         {2'd1, 7'd0}, {2'd1, 7'd6}, {2'd1, 7'd13}, {2'd1, 7'd28}, {2'd1, 7'd33}, {2'd1, 7'd40}, {2'd1, 7'd88}, {2'd1, 7'd92}, {2'd1, 7'd95}, {2'd1, 7'd122}, {2'd1, 7'd123}, {2'd1, 7'd127},
+         {2'd2, 7'd44}, {2'd2, 7'd50}, {2'd2, 7'd57}, {2'd2, 7'd72}, {2'd2, 7'd78}, {2'd2, 7'd84}: turn = 1;
+         default: turn = 0;
+     endcase
+-    wire now = on ^ turn;
++    wire mid = seg == 2'd0 && (ball ? word == 7'd48 || word == 7'd80 : word == 7'd42 || word == 7'd74);
++    wire now = on ^ (turn || mid);
+     assign we = moves || now;
+     always @(posedge clk)
+         if (seg_start) begin
+diff --git a/rtl/pocket/nds_video.sv b/rtl/pocket/nds_video.sv
+index 9118fac..6177353 100644
+--- a/rtl/pocket/nds_video.sv
++++ b/rtl/pocket/nds_video.sv
+@@ -65,7 +65,7 @@ module nds_video #(parameter [23:0] BUF_W = 24'h38_0000) (
+     reg [12:0] hc = 0;                      // clk_sys clocks into the DS line (0..4259)
+     reg [8:0] dl = 0;
+     wire [1:0] cb_mode;                     // combined: what the last whole frame showed (nds_combine)
+-    wire cb_cmd, cb_sel, cb_ask, cb_no;
++    wire cb_cmd, cb_sel, cb_ask, cb_no, cb_ball;
+     wire [1:0] cb_kind;
+     reg cb_page = 0, cb_moves = 0;          // ... taken for the frame being drawn (line 0) / sent (line 2)
+     reg cb_page_o = 0, cb_moves_o = 0;
+@@ -120,7 +120,7 @@ module nds_video #(parameter [23:0] BUF_W = 24'h38_0000) (
+ 
+     nds_combine combine (.clk(clk), .reset(reset), .en(1'b1), .frame_end(line_start && vcount == 9'd193),
+         .px_valid(px_valid), .bot_px(bot_px), .px_line(px_line), .px_x(px_x), .px_rgb(px_rgb),
+-        .mode(cb_mode), .cmd(cb_cmd), .ask(cb_ask), .kind(cb_kind), .sel(cb_sel), .sel_no(cb_no));
++        .mode(cb_mode), .cmd(cb_cmd), .ask(cb_ask), .kind(cb_kind), .sel(cb_sel), .sel_no(cb_no), .ball(cb_ball));
+ 
+     // ---------------- the bottom screen to SDRAM ----------------
+     // two-line stage of RGB565 pairs; a line is written once its x = 255 is in
+@@ -182,7 +182,7 @@ module nds_video #(parameter [23:0] BUF_W = 24'h38_0000) (
+     wire [6:0] cb_dst;
+     wire cb_we;
+     wire [7:0] last_k = cb_moves_o ? 8'd86 : 8'd38;    // the pad line
+-    nds_combine_map cmap (.clk(clk), .moves(cb_moves_o || cb_ask), .k(f_k[6:0]), .seg(cb_ask && !cb_moves_o ? cb_kind : seg), .word({fq, fw}), .seg_start(r_req && fq == 0), .take(r_rvalid),
++    nds_combine_map cmap (.clk(clk), .ball(cb_ball), .moves(cb_moves_o || cb_ask), .k(f_k[6:0]), .seg(cb_ask && !cb_moves_o ? cb_kind : seg), .word({fq, fw}), .seg_start(r_req && fq == 0), .take(r_rvalid),
+         .row(cb_row), .dst(cb_dst), .we(cb_we));
+     wire cb_begin = line_start && vcount == (cb_moves_o ? 9'd146 : 9'd194);
+     wire cb_fetch = cb_moves_o || (cb_cmd && !cb_page_o);   // neither: black lines, nothing to fetch
+diff --git a/sim/pocket/combine/model.py b/sim/pocket/combine/model.py
+index 2a6259e..3d036e8 100644
+--- a/sim/pocket/combine/model.py
++++ b/sim/pocket/combine/model.py
+@@ -5,13 +5,14 @@ CMD=[(rng((22,27),(84,147),(230,235)), rng((34,43),(70,91),(121,126))),      # F
+      (rng((0,11),(26,55),(66,79)),     rng((145,155),(163,176),(179,191))),  # BAG
+      (rng((88,99),(114,143),(156,167)),rng((152,166),(170,184),(184,191))),  # RUN
+      (rng((176,183),(190,243),(246,253)),rng((145,155),(163,176),(179,191)))]# POKeMON
++CMDB=[(rng((22,27),(96,159),(230,235)),CMD[0][1])]+CMD[1:]                # FIGHT says BALL: no icon, the label in the middle
+ MOV=rng((25,32),(40,67),(72,78),(89,96),(104,131),(136,142))
+ ASK=[k+(127 if k>=37 else 110 if k>=24 else 91 if k>=19 else 74 if k>=18 else 57 if k>=5 else 39) for k in range(38)]  # two-button prompts
+ YN=[k+(102 if k>=36 else 91 if k>=23 else 83 if k>=22 else 80 if k>=19 else 73 if k>=17 else 62 if k>=4 else 54 if k>=3 else 51) for k in range(38)]
+ def classify(t,b,st):
+     """st: mode, the chosen button (0 none, 1 FIGHT or the prompt's upper, 2 its lower), the rows of a full-width strip, then
+-    hold, look, mk, mk2 as in nds_combine.sv"""
+-    mode,_,_,hold,look,mk,mk2=st; s=lambda a,y,x:[int(v) for v in a[y,x]]
++    hold, look, mk, mk2, lone as in nds_combine.sv"""
++    mode,_,_,hold,look,mk,mk2,lone=st; s=lambda a,y,x:[int(v) for v in a[y,x]]
+     q=lambda p,*r: all(a<=v<=z for v,(a,z) in zip(p,r))          # Diamond and Pearl's shades
+     red=lambda p:p[0]>=46 and p[1]<30 and p[2]<30 or q(p,(36,39),(20,23),(20,23))
+     blue=lambda p:p[0]<16 and (p[2]>=38 and 23<=p[1]<50 or q(p,(8,11),(16,23),(20,31)))
+@@ -23,9 +24,10 @@ def classify(t,b,st):
+     if green: look=all(q(p,(56,57),(58,59),(58,59)) for p in (g0,g1))
+     bag=hold>0 and not green and (grey(g0) and grey(g1) or mode==3 and min(g1)<59)
+     mk2=mk>0 and (mk2 or mark and mk<16 and not hold); page=look or bag or mk2 and not green
+-    nx=(120 if battle or bag else max(hold-1,0),look,17 if mark else max(mk-1,0),mk2 and not(battle or yn or look or bag))
++    nx=(120 if battle or bag else max(hold-1,0),look,17 if mark else max(mk-1,0),mk2 and not(battle or yn or look or bag),lone+1 if fight and not b1 else 0)
+     if ask: return (1,2 if red(s(b,113,9)) else int(red(s(b,42,9))),ASK)+nx
+-    if fight: return ((1,int(red(s(b,27,2))),None) if b1 else (1,0,CMD[0][1]))+nx      # else the first battle: FIGHT alone
++    if fight and b1: return (1,int(red(s(b,27,2))),CMDB if red(s(b,83,113)) else None)+nx
++    if fight and lone>1: return (1,0,CMD[0][1])+nx               # the first battle: FIGHT alone
+     if four: return (2 if s(b,50,124)[1]<32 else 3,0,None)+nx                          # moves, targets
+     if yn: return (1,0,YN)+nx
+     return (3 if page else 0,0,None)+nx
+@@ -35,16 +37,16 @@ def x565(a):                                                      # the buffered
+     return np.stack([r<<3|r>>2,g<<2|g>>4,b<<3|b>>2],-1).astype(np.uint8)
+ def run(frames):
+     """frames: 384x256x3 arrays, 8 bits. Yields (mode, 230x256x3)."""
+-    st=(0,0,None,0,False,0,False)
++    st=(0,0,None,0,False,0,False,0)
+     for f in frames:
+         f=f>>2; t,b=f[:192],f[192:]; last=st[0]; st=classify(t,b,st); o=np.zeros((230,256,3),np.uint8)
+         o[:192]=x8(b if last==3 else t)
+         if last==2: o[144:]=x565(b[MOV])
+-        elif st[0]==1 and last!=3 and st[2]:
++        elif st[0]==1 and last!=3 and st[2] not in (None,CMDB):
+             o[192:]=x565(b[st[2]]); n=st[1]
+             if n: u,v=((19,37),(0,18))[n==1]; o[192+u:193+v,[0,1,254,255]]=255; o[[192+u,193+u,192+v]]=255
+         elif st[0]==1 and last!=3:
+             x=0
+-            for c,r in CMD: o[192:,x:x+len(c)]=x565(b[np.ix_(r,c)]); x+=len(c)
++            for c,r in st[2] or CMD: o[192:,x:x+len(c)]=x565(b[np.ix_(r,c)]); x+=len(c)
+             if st[1]: o[192:194,:76]=o[228:,:76]=o[192:,:2]=o[192:,74:76]=255
+         yield st[0],o
