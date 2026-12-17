@@ -22,6 +22,7 @@ import sys
 import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from about import ABOUT  # noqa: E402
 try:
     import pocket_image  # noqa: E402
 except ImportError:     # no PIL (the Laptop's fit node): the images encoded beside the PNGs
@@ -37,8 +38,6 @@ def art(png, size):
 ROOT = Path(__file__).resolve().parents[2]
 CORE = 'breezybeedrill83.NintendoDS'   # a fork's own name: installs beside GuardianSoul's core
 PLATFORM = 'nds'  # the maintainer 2026-11-06: as the other cores (gba, n64); the release's platform
-LOG_FILE = 'nds-log.bin'
-LOG_BYTES = 516                 # rtl/pocket/core_top_ds.sv's log: 128 words + 4 spare
 VERSION = '0.5.1'   # the 0.5.1 release candidate (the maintainer 2026-11-06); the public zip: package_release.py --version 0.5.1
 
 NOTICE = """The Nintendo DS core for Analogue Pocket is distributed under the GNU General
@@ -92,9 +91,11 @@ def main():
     (core / 'bitstream.rbf_r').write_bytes(reversed_rbf)
     # the Boot ROM slot's image, as sim/pocket_ds/run.py puts it together: the boot ROM, then SERV's firmware at 8 KiB
     boot, scpu = (ROOT / 'sw/boot/bootrom.bin').read_bytes(), (ROOT / 'sw/scpu/cache.bin').read_bytes()
+    if len(boot) > 8192 or len(scpu) > 8192:
+        sys.exit('boot ROM or SERV firmware too large for nds_boot.bin')
     own = sd / 'Assets' / PLATFORM / CORE
     own.mkdir(parents=True)
-    (own / 'nds_boot.bin').write_bytes(boot.ljust(8192, b'\0') + scpu.ljust(4096, b'\0'))
+    (own / 'nds_boot.bin').write_bytes(boot.ljust(8192, b'\0') + scpu.ljust(8192, b'\0'))
     (core / 'icon.bin').write_bytes(art('core-icon.png', (36, 36)))
 
     def write(name, value):
@@ -119,9 +120,10 @@ def main():
          'size_exact': 16384, 'address': '0x10100000'},
         {'name': 'Firmware', 'id': 4, 'required': True, 'parameters': '0x08', 'filename': 'firmware.bin',
          'size_maximum': '0x80000', 'address': '0x10200000'},
-        {'name': 'Core log', 'id': 9, 'required': False, 'parameters': '0x00', 'nonvolatile': True,
-         'filename': LOG_FILE, 'extensions': ['bin'], 'size_maximum': LOG_BYTES, 'address': '0x40000000'},
-        # after the log: core_top_ds's LOG_POS = 4 is the log's data-table position
+        # (no file: it keeps the data-table positions of the slots after it. 0.5.6 has Touch: Mark Points' file here)
+        {'name': 'Unused', 'id': 9, 'required': False, 'parameters': '0x08', 'filename': 'unused.bin',
+         'size_maximum': 16, 'address': '0x40000000'},
+        # after slot 9: core_top_ds's LOG_POS = 4 is its data-table position
         {'name': 'ROM Tables', 'id': 5, 'required': False, 'parameters': '0x08', 'extensions': ['ndt'],
          'size_maximum': '0x90000', 'address': '0x30000000'},
         # the game's save (docs/saves.md): nonvolatile, named after the launched
@@ -133,7 +135,7 @@ def main():
         # last, so no data-table position above moves: the boot ROM image (core_top_ds BOOT_SRAM), shipped in
         # Assets/nds/GuardianSoul.NintendoDS/ (the core's own folder, so Assets/nds/common stays the user's; parameters bit 1 asks for that folder)
         + [{'name': 'Boot ROM', 'id': 12, 'required': True, 'parameters': '0x0A', 'filename': 'nds_boot.bin',
-            'size_exact': 12288, 'address': '0x10300000'},
+            'size_exact': 16384, 'address': '0x10300000'},
            # the GBA slot's files (GBA Slot: ROM File). The ROM is picked in the menu (bit 0), kept (bit 9), and the
            # core starts over with it (bit 7); the save is Saves/nds/common/<DS game>.gsv, written back on quit
            {'name': 'GBA ROM', 'id': 13, 'required': False, 'parameters': '0x289', 'extensions': ['gba'],
@@ -142,7 +144,9 @@ def main():
             'extensions': ['gsv'], 'size_maximum': '0x21000', 'address': '0x74000000'}]}})
     # nds_video: one screen, square pixels, the Pocket's own 10:9
     write('video.json', {'video': {'magic': 'APF_VER_1', 'scaler_modes': [
-        {'width': 256, 'height': 230, 'aspect_w': 256, 'aspect_h': 230, 'rotation': 0, 'mirror': 0}]}})
+        {'width': 256, 'height': 230, 'aspect_w': 256, 'aspect_h': 230, 'rotation': 0, 'mirror': 0}],
+        # the Pocket's own display modes, applied by the scaler, no FPGA logic
+        'display_modes': [{'id': i} for i in ('0x40', '0x30', '0x20', '0x41', '0x42', '0x10')]}})
     write('input.json', {'input': {'magic': 'APF_VER_1', 'controllers': [
         {'type': 'default', 'mappings': [
             {'id': 0, 'name': 'A', 'key': 'pad_btn_a'},
@@ -160,15 +164,8 @@ def main():
                                          'messages': []}})
     write('variants.json', {'variants': {'magic': 'APF_VER_1', 'variant_list': []}})
     write('audio.json', {'audio': {'magic': 'APF_VER_1'}})
-    (core / 'info.txt').write_text(
-        'NDS_Pocket DS core, Phase 2 (docs/phase2-integration.md)\n'
-        '* Pick a .nds ROM in Assets/nds/common. bios9.bin, bios7.bin and firmware.bin\n'
-        '  must be there too.\n'
-        '* Direct boot: the game starts without the firmware menu.\n'
-        '* No 3D and no sound in this version; no saves.\n'
-        '* SELECT+R: stacked / top only / bottom only; SELECT+L: touch cursor (D-pad, A = pen)\n'
-        '* On quit, a short log goes to Saves/nds/common/nds-log.bin\n'
-        + ('* NDSDiag: on quit, the diagnostics log goes to Saves/nds/common/<game>.ndg (docs/diag.md)\n' if diag else ''))
+    (core / 'info.txt').write_text(ABOUT.format(author='GuardianSoul', repo='https://github.com/breezybeedrill83/openfpga-NintendoDS')
+        + ('\nNDSDiag: on quit, the diagnostics log goes to Saves/nds/common/<game>.ndg.\n' if diag else ''))
     notices = core / 'licenses'
     notices.mkdir()
     for name in ('MIRLO64-LICENSE.txt', 'MIRLO64-NOTICE.txt'):

@@ -33,10 +33,14 @@ import sys
 # A/B/X/Y Button, then Screen Rotation. The RTL names stay (TAGS). 0.5.1 :
 # Screen Rotation first, and the gesture option Button is "None" (the button
 # reaches the game).
+# Touch Point (8) is gone from the list (2026-12-15): which buttons carry a point is the Mark Points
+# mask's choice now, and a point is where a gesture starts from rather than a mode of its own. 3 bits a button
 GESTURES = [(0, 'None'), (1, 'Touch'), (2, 'Circle'), (3, 'Big Circle'), (4, 'Swipe Up'),
-            (5, 'Swipe Left'), (6, 'Swipe Down'), (7, 'Swipe Right')]
+            (5, 'Swipe Left'), (6, 'Swipe Down'), (7, 'Swipe Right'), (8, 'Rub')]
+# Rub (the maintainer 2026-12-15) is code 8, which needs a 4th bit per button: the gesture field goes 3 -> 4 bits wide
+GEST_W = 4
 SETTINGS = [
-    # (one screen: no Screen Rotation, id 8, nor Fill Single Screen, id 15)
+    # (one screen: no Screen Mode, id 25, nor Fill Single Screen, id 15)
     # the maintainer 2026-11-27: "Screen Toggle" and "Cursor Toggle", named for what they toggle, options Off or the combo (ids, values and
     # defaults unchanged, so saved choices carry over; 0 = the combo on). Screen Toggle 2 bits since 2026-11-27
     # (nds_controls toggle): L3, a docked controller's left stick button, cycles the layouts forward (R3 stays the
@@ -46,34 +50,41 @@ SETTINGS = [
     # 2026-11-27; main 94c836cb6 had moved the combo first as a workaround)
     ('Screen Toggle', 16, 0x5000_0014, 18, 2, 0, [
         (1, 'Off'), (0, 'SELECT + L/R')]),
-    ('Cursor Toggle', 17, 0x5000_0018, 1, 1, 0, [
+    # "Touch Toggle" (2026-12-15; was "Cursor Toggle"): the same id, address and bit
+    ('Touch Toggle', 17, 0x5000_0018, 1, 1, 0, [
         (1, 'Off'), (0, 'SELECT + A/B/X/Y')]),
-    # Cursor Speed: Slow 1, Normal 3, Fast 6 px/frame (the maintainer wants it faster;
-    # ids 3 and 5 were earlier speed sets, so a new id resets saved positions)
-    ('Touch: Cursor Speed', 6, 0x5000_0008, 2, 2, 1, [
-        (0, 'Slow'), (1, 'Normal'), (2, 'Fast')]),
     # GBA Slot (nds_gbaslot): the Pocket's cartridge slot as the DS's GBA slot. Off until asked for; Read and
     # Write lets a game change the cartridge's own save (migration takes the Pokemon off it); Read Only is enough for
     # dual-slot wild Pokemon. ROM File: the files of data.json's GBA ROM and GBA Save slots
-    ('GBA Slot', 18, 0x5000_0030, 20, 2, 0, [
+    ('GBA Slot', 18, 0x5000_0030, 4, 2, 0, [
         (0, 'Off'), (1, 'Cart: Read Only'), (2, 'Cart: Read + Write'), (3, 'ROM File')]),
+    # "Touch: D-Pad Cursor" (2026-12-15; was "Touch: Cursor Speed"), listed above the buttons. None lets
+    # the D-pad reach the game instead of moving the cursor; Slow 1, Normal 3, Fast 6 px/frame as before, and
+    # Normal stays the default. The old values shift (0 was Slow, 2 was Fast), so id 27, not Cursor Speed's 6: with the old id a
+    # speed saved in 0.5.5 came back one step slower, Slow as None (v0.5.6 as first published)
+    ('Touch: D-Pad Cursor', 27, 0x5000_0008, 2, 2, 2, [
+        (0, 'None'), (1, 'Slow'), (2, 'Normal'), (3, 'Fast')]),
     # A/B/X/Y in touch mode (2026-11-06, nds_controls.sv): a game button, the pen, or a gesture drawn
     # from the cursor; A is the pen and B/X/Y reach the game by default, as before. Named "Touch: A
     # Button" etc. (2026-11-06); the RTL keeps the SET_A_IN_TOUCH_MODE_* names (TAGS)
-] + [(f'Touch: {b} Button', vid, addr, bit, 3, dv, GESTURES)
-     for b, vid, addr, bit, dv in [('A', 11, 0x5000_001C, 6, 1), ('B', 12, 0x5000_0020, 9, 0),
-                                   ('X', 13, 0x5000_0024, 12, 0), ('Y', 14, 0x5000_0028, 15, 0)]]
-PACKET_BITS = 22
+] + [(f'Touch: {b} Button', vid, addr, bit, GEST_W, dv, GESTURES)   # 4 bits for Rub (packet bits 20-35)
+     for b, vid, addr, bit, dv in [('A', 11, 0x5000_001C, 20, 1), ('B', 12, 0x5000_0020, 24, 0),
+                                   ('X', 13, 0x5000_0024, 28, 0), ('Y', 14, 0x5000_0028, 32, 0)]]   # (no Touch: Mark Points, id 26)
+PACKET_BITS = 36
 MAX_LABEL = 19   # 18 until "Touch: Cursor Speed" (2026-11-06); the menu showed 19 in #217
 # RTL names of settings renamed in the menu, so the header's localparams stay put
-TAGS = {f'Touch: {b} Button': f'{b}_IN_TOUCH_MODE' for b in 'ABXY'} | {'Touch: Cursor Speed': 'CURSOR_SPEED',
-        'Screen Toggle': 'SELECT_LR', 'Cursor Toggle': 'SELECT_ABXY'}
+TAGS = {f'Touch: {b} Button': f'{b}_IN_TOUCH_MODE' for b in 'ABXY'} | {'Touch: D-Pad Cursor': 'DPAD_CURSOR',
+        'Screen Toggle': 'SELECT_LR', 'Touch Toggle': 'SELECT_ABXY', 'Fill Single Screen': 'ASPECT_RATIO'}
+ACTIONS = set()   # APF 'action' variables (ids): a write each press, the value ignored
 CHECKS = set()   # APF 'check' variables (ids)
 
 
 def interact_variables():
     out = []
     for name, vid, addr, _, _, default, options in SETTINGS:
+        if vid in ACTIONS:
+            out.append({'name': name, 'id': vid, 'type': 'action', 'enabled': True, 'address': f'0x{addr:08X}', 'value': 1})
+            continue
         if vid in CHECKS:
             assert sorted(v for v, _ in options) == [0, 1], name
             out.append({'name': name, 'id': vid, 'type': 'check', 'enabled': True, 'persist': True,
@@ -106,8 +117,8 @@ def main():
     ap.add_argument('--svh')
     ap.add_argument('--check')
     a = ap.parse_args()
-    for name, _, addr, bit, width, dv, options in SETTINGS:
-        assert addr >> 8 == 0x500000 and bit + width <= PACKET_BITS and dv in [v for v, _ in options], name
+    for name, vid, addr, bit, width, dv, options in SETTINGS:
+        assert addr >> 8 == 0x500000 and bit + width <= PACKET_BITS and (vid in ACTIONS or dv in [v for v, _ in options]), name
         assert all(v < 1 << width for v, _ in options), name
         for label in [name] + [t for _, t in options]:
             assert len(label) <= MAX_LABEL, f'menu label too long ({len(label)} > {MAX_LABEL}): {label!r}'

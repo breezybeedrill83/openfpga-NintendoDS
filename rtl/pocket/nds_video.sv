@@ -51,6 +51,7 @@ module nds_video #(parameter [23:0] BUF_W = 24'h38_0000) (
     output wire [23:0] w_addr,
     output wire [31:0] w_data,
     input wire w_ack,
+    output reg w_hot = 0,                   // the bottom screen's writer is behind (core_top VW_HOT; see below)
     output reg r_req = 0,
     output wire [23:0] r_addr,
     input wire r_ack,
@@ -163,6 +164,15 @@ module nds_video #(parameter [23:0] BUF_W = 24'h38_0000) (
             end
         end
     end
+
+    // The writer is behind once a later bottom line's pixels arrive, or a second line waits, while a line is still
+    // being copied; it stays so until a line ends with none pending. Behind, the line copy is overtaken: the stage holds
+    // two lines, so line n + 2's pixels overwrite line n's words not yet copied (core_top VW_HOT: then the 3D ring adds
+    // no blocks to the write FIFO and the SDRAM controller runs the chain before waiting ports)
+    always @(posedge clk)
+        if (reset || !w_busy) w_hot <= 1'b0;
+        else if (w_ack && wi == 7'd127) w_hot <= w_pend;
+        else if (w_pend || (px_valid && bot_px && px_line != w_line)) w_hot <= 1'b1;
 
     // ---------------- the bottom screen from SDRAM ----------------
     reg [31:0] ring [0:255];
