@@ -57,6 +57,9 @@ jobs:
           cd build/ds || exit 0
           grep -ahE 'Estimate of Logic|Logic utilization|Total LABs|Total RAM Blocks|Total registers' output_files/*.rpt | head -12 || true
           grep -ahE '^Error' *.log | head -10 || true
+          # (annotations: readable without the logs)
+          echo "::notice title=fit::$VARIANT $SEED :: $(grep -ahE 'Logic utilization|Total LABs|Total RAM Blocks|LABs' output_files/*.fit.summary output_files/*.fit.rpt *.log | tr -s ' ;' ' ' | sort -u | head -14 | tr '\n' '|' | cut -c1-1500)"
+          echo "::notice title=result::$VARIANT $SEED :: $(grep -ahE 'RESULT' *.log *.txt | sort -u | tail -4 | tr '\n' '|') zip: $(ls package 2>/dev/null | tr '\n' ' ')"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
