@@ -36,9 +36,10 @@ def art(png, size):
     return (ROOT / 'support/pocket-art' / png).with_suffix('.bin').read_bytes()
 
 ROOT = Path(__file__).resolve().parents[2]
-CORE = 'breezybeedrill83.NintendoDS'   # a fork's own name: installs beside GuardianSoul's core
+AUTHOR, SHORT = 'breezybeedrill83', 'BreezyDSgen4'
+CORE = f'{AUTHOR}.{SHORT}'   # the core's folder: installs beside GuardianSoul's core
 PLATFORM = 'nds'  # the maintainer 2026-11-06: as the other cores (gba, n64); the release's platform
-VERSION = '0.5.1'   # the 0.5.1 release candidate (the maintainer 2026-11-06); the public zip: package_release.py --version 0.5.1
+VERSION = '0.1.0'
 
 NOTICE = """The Nintendo DS core for Analogue Pocket is distributed under the GNU General
 Public License, version 3 or (at your option) any later version. It contains
@@ -73,9 +74,9 @@ def main():
     global CORE
     diag = '--diag' in sys.argv[3:]
     desc = next((a.split('=', 1)[1] for a in sys.argv[3:] if a.startswith('--desc=')),
-                'Nintendo DS (NDS_Pocket Phase 2: CPUs, system, 2D; no 3D or sound yet)')
+                'Pokemon gen 4 on one screen, with a GBA slot. From GuardianSoul DS 0.5.6')
     if diag:
-        CORE = 'breezybeedrill83.NintendoDSDiag'
+        CORE = f'{AUTHOR}.{SHORT}Diag'
     rbf, out = Path(sys.argv[1]), Path(sys.argv[2])
     original = rbf.read_bytes()
     if len(original) < 10000:
@@ -102,9 +103,9 @@ def main():
         (core / name).write_text(json.dumps(value, indent=2) + '\n')
     write('core.json', {'core': {
         'magic': 'APF_VER_1',
-        'metadata': {'platform_ids': [PLATFORM, 'gba'], 'shortname': 'NintendoDSDiag' if diag else 'NintendoDS',
+        'metadata': {'platform_ids': [PLATFORM, 'gba'], 'shortname': CORE.split('.')[1],
                      'description': desc,
-                     'author': 'breezybeedrill83', 'url': 'https://github.com/breezybeedrill83/openfpga-NintendoDS', 'version': VERSION, 'date_release': '2026-10-23'},
+                     'author': AUTHOR, 'url': 'https://github.com/breezybeedrill83/openfpga-NintendoDS', 'version': VERSION, 'date_release': '2026-12-17'},
         'framework': {'target_product': 'Analogue Pocket', 'version_required': '1.1',
                       'sleep_supported': False, 'dock': {'supported': True, 'analog_output': False},
                       'hardware': {'link_port': False, 'cartridge_adapter': 0}},
