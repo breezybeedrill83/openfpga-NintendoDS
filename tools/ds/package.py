@@ -74,7 +74,7 @@ def main():
     global CORE
     diag = '--diag' in sys.argv[3:]
     desc = next((a.split('=', 1)[1] for a in sys.argv[3:] if a.startswith('--desc=')),
-                'Pokemon gen 4 on one screen, with a GBA slot. From GuardianSoul DS 0.5.6')
+                'DS Pokemon gen 4 on one screen. Based on GuardianSoul 0.5.6')
     if diag:
         CORE = f'{AUTHOR}.{SHORT}Diag'
     rbf, out = Path(sys.argv[1]), Path(sys.argv[2])
