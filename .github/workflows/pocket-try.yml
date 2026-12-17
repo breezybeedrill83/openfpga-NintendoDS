@@ -1,0 +1,65 @@
+# Tries builds with some core_top_ds parameters changed: a variant is PATCH+NAME=VALUE+NAME=VALUE...
+name: Pocket try
+on:
+  workflow_dispatch:
+    inputs:
+      variants:
+        description: 'JSON list of PATCH+NAME=VALUE...'
+        default: '["gba-slot"]'
+      seeds:
+        description: 'JSON list of fitter seeds'
+        default: '["1asR"]'
+permissions:
+  contents: read
+jobs:
+  fit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: ${{ fromJSON(inputs.variants) }}
+        seed: ${{ fromJSON(inputs.seeds) }}
+    env:
+      IMAGE: raetro/quartus@sha256:817a783727492269d33aa98c903e8efc216e95d785ee76bfc8f426eddee98d0b
+      VARIANT: ${{ matrix.variant }}
+      SEED: ${{ matrix.seed }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Patch and parameters
+        run: |
+          IFS=+ read -ra v <<< "$VARIANT"
+          if [ "${v[0]}" != stock ]; then git apply --apply "patches/${v[0]}.patch"; fi
+          for p in "${v[@]:1}"; do
+            grep -qE "^ *parameter [a-z ]*${p%%=*} *=" rtl/pocket/core_top_ds.sv
+            sed -Ei "s/^( *parameter [a-z ]*${p%%=*} *=)[^,]*,/\1 ${p#*=},/" rtl/pocket/core_top_ds.sv
+            grep -E "^ *parameter [a-z ]*${p%%=*} *=" rtl/pocket/core_top_ds.sv | cut -c1-70
+          done
+      - name: Quartus in a container
+        run: |
+          docker pull -q "$IMAGE"
+          mkdir -p "$RUNNER_TEMP/q"
+          for t in map fit asm sta sh cpf; do
+            echo '#!/bin/bash' > "$RUNNER_TEMP/q/quartus_$t"
+            echo "exec docker run --rm -u $(id -u):$(id -g) -e HOME=/tmp -v '$GITHUB_WORKSPACE:$GITHUB_WORKSPACE' -w \"\$PWD\" $IMAGE quartus_$t \"\$@\"" >> "$RUNNER_TEMP/q/quartus_$t"
+          done
+          chmod +x "$RUNNER_TEMP"/q/*
+          echo "$RUNNER_TEMP/q" >> "$GITHUB_PATH"
+      - name: Build
+        run: scripts/build_ds.sh build/ds "$SEED"
+      - name: Summary
+        if: always()
+        run: |
+          cd build/ds || exit 0
+          grep -ahE 'Estimate of Logic|Logic utilization|Total LABs|Total RAM Blocks|Total registers' output_files/*.rpt | head -12 || true
+          grep -ahE '^Error' *.log | head -10 || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: try-${{ matrix.variant }}-${{ matrix.seed }}
+          path: |
+            build/ds/package/*.zip
+            build/ds/*.txt
+            build/ds/*.log
+            build/ds/output_files/*.rpt
+            build/ds/output_files/*.summary
