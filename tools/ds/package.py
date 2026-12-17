@@ -36,7 +36,7 @@ def art(png, size):
     return (ROOT / 'support/pocket-art' / png).with_suffix('.bin').read_bytes()
 
 ROOT = Path(__file__).resolve().parents[2]
-AUTHOR, SHORT = 'breezybeedrill83', 'BreezyDSgen4'
+AUTHOR, SHORT = 'breezybeedrill83', 'BreezyDS'
 CORE = f'{AUTHOR}.{SHORT}'   # the core's folder: installs beside GuardianSoul's core
 PLATFORM = 'nds'  # the maintainer 2026-11-06: as the other cores (gba, n64); the release's platform
 VERSION = '0.1.0'

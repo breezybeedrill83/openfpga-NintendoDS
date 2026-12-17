@@ -1,7 +1,7 @@
 """The Pocket's About page for the core (info.txt): one text for test cards (package.py) and releases
 (package_release.py). One line per paragraph, ASCII: the Pocket wraps it itself."""
 
-ABOUT = """BreezyDSgen4: the Nintendo DS core for Analogue Pocket by {author}, changed for Pokemon Diamond, Pearl, Platinum, HeartGold and SoulSilver: one screen, with the touch buttons under the picture, and a GBA slot.
+ABOUT = """BreezyDS: the Nintendo DS core for Analogue Pocket by {author}, changed for Pokemon Diamond, Pearl, Platinum, HeartGold and SoulSilver: one screen, with the touch buttons under the picture, and a GBA slot.
 
 You need your own DS BIOS and firmware (bios9.bin, bios7.bin and firmware.bin) and your own .nds games, all in Assets/nds/common. Games start directly, without the DS menu.
 
