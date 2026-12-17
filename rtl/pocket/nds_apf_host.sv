@@ -80,7 +80,13 @@ module nds_apf_host #(
     // 1: the save flush. On sv_dirty (about a second after the game's last write to its save memory) the save slot is written
     // back with a target "data slot write" (0x0184) from nds_save_read's bridge window (SAVE_WIN), so the file on the SD card
     // follows the game and not only the quit. 0: sv_dirty, sv_hold and sv_ready are unused
-    parameter integer SAVE_FLUSH = 0
+    parameter integer SAVE_FLUSH = 0,
+    // 1: the GBA game's own save file (nds_gbaslot mode 3). The firmware (sw/scpu/cache.c gba_open) sends, as fetch
+    // commands with 6 blocks, its steps in the first-block field: 0 the path of the GBA ROM (slot 13) to GPATH_WIN, 1 open
+    // the file whose path (and flags) stand there into slot 14, 2 load its first 128 KiB to GSAVE_WIN. After that gs_dirty
+    // (as sv_dirty) writes those 128 KiB back; what a file has behind them stays as it is
+    parameter integer GBA_FILE = 0,
+    parameter [31:0] GSAVE_WIN = 32'h7400_0000, GPATH_WIN = 32'h7800_0000
 ) (
     input wire clk, reset,
     input wire allcomplete,
@@ -107,6 +113,11 @@ module nds_apf_host #(
     (* altera_attribute = "-name AUTO_CLOCK_ENABLE_RECOGNITION OFF; -name ALLOW_SYNCH_CTRL_USAGE OFF" *) output reg tgt_write = 0,
     (* altera_attribute = "-name AUTO_CLOCK_ENABLE_RECOGNITION OFF; -name ALLOW_SYNCH_CTRL_USAGE OFF" *) output reg tgt_sv = 0,                      // the target command in flight is the save's (slot, window and length)
     output wire [31:0] tgt_offset, tgt_bridge, tgt_length,
+    output reg tgt_getfile = 0, tgt_openfile = 0,   // GBA_FILE
+    output wire [15:0] tgt_id,
+    input wire gs_dirty,                        // one clock: the game wrote the GBA save and has stopped
+    output wire [1:0] sv_sel,                   // which range sv_start reads: 0 the save, 1 the GBA save, 2 the path
+    output reg gba_rom = 0,                     // a GBA ROM was loaded (slot 13): settled with sizes_valid
     input wire tgt_ack, tgt_done,
     input wire [2:0] tgt_err,
     // SDRAM write FIFO: {marker, word address, data}; a marker's data[2:0] is the APF error
@@ -219,6 +230,11 @@ module nds_apf_host #(
     // spare for another control set, #1855 LABs of 1848 with them)
     (* altera_attribute = "-name AUTO_CLOCK_ENABLE_RECOGNITION OFF; -name ALLOW_SYNCH_CTRL_USAGE OFF" *) reg sv_pend = 0;
     wire sv_go = SAVE_FLUSH != 0 && sv_pend && !sv_hold && save_type != 0;
+    reg x_on = 0;                               // GBA_FILE: the command in flight is one of its steps
+    reg [1:0] x_op = 0;                         // ... 0 path, 1 open, 2 load, 3 write back
+    reg gs_pend = 0, gs_ok = 0;                 // a write-back is due; the file is open and loaded
+    assign tgt_id = tgt_sv ? 16'd10 : x_on ? (x_op == 2'd0 ? 16'd13 : 16'd14) : 16'd1;
+    assign sv_sel = !x_on ? 2'd0 : x_op == 2'd1 ? 2'd2 : 2'd1;
     reg [2:0] tst = T_IDLE;
     reg low_seen = 0, direct = 0;
     assign sv_start = tst == T_SVS;
@@ -237,9 +253,9 @@ module nds_apf_host #(
     // a 15 ns path into T_DONE's end-of-file test, #285); without pass A it is
     // never loaded and drops out
     reg [31:0] a_len = 0;
-    assign tgt_offset = tgt_sv ? 32'b0 : direct ? a_off : fc[104:73];
-    assign tgt_bridge = tgt_sv ? SAVE_WIN : direct ? DIRECT_WIN : FETCH_WIN;
-    assign tgt_length = tgt_sv ? {11'b0, save_bytes} : direct ? a_len : {17'b0, fc[119:105]};
+    assign tgt_offset = tgt_sv || x_on ? 32'b0 : direct ? a_off : fc[104:73];
+    assign tgt_bridge = tgt_sv ? SAVE_WIN : x_on ? GSAVE_WIN : direct ? DIRECT_WIN : FETCH_WIN;
+    assign tgt_length = tgt_sv ? {11'b0, save_bytes} : x_on ? 32'h0002_0000 : direct ? a_len : {17'b0, fc[119:105]};
     wire [2:0] fc_blocks = fc[72:70];
     reg restore = 0;
     reg mark_wr = 0;
@@ -248,9 +264,11 @@ module nds_apf_host #(
         if (fc_recv) fc_pending <= 1;
         mark_wr <= 0;
         if (SAVE_FLUSH != 0 && sv_dirty) sv_pend <= 1;
+        if (GBA_FILE != 0 && gs_dirty) gs_pend <= 1;
         if (reset) begin
             tst <= T_IDLE; tgt_read <= 0; a_state <= 0; a_pending <= 0; fc_pending <= 0;
             tgt_write <= 0; tgt_sv <= 0; sv_pend <= 0;
+            tgt_getfile <= 0; tgt_openfile <= 0; x_on <= 0; gs_pend <= 0; gs_ok <= 0;
         end else case (tst)
             T_IDLE: begin
                 if (sizes_valid && a_state == 0) begin
@@ -262,6 +280,11 @@ module nds_apf_host #(
                     a_len <= rom_size - a_off > DIRECT_CHUNK ? DIRECT_CHUNK : rom_size - a_off;
                     a_crc_save <= a_crc; a_sig_save <= sig_now; a_next_save <= a_next; a_words_save <= a_words;
                     tgt_read <= 1; low_seen <= 0; tst <= T_RUN;
+                end else if (GBA_FILE != 0 && fc_pending && a_state[1] && fc_blocks == 3'd6) begin
+                    fc_pending <= 0; direct <= 0; low_seen <= 0;
+                    x_on <= 1; x_op <= fc[86:85];
+                    tgt_getfile <= fc[86:85] == 2'd0; tgt_read <= fc[86:85] == 2'd2;
+                    tst <= fc[86:85] == 2'd1 ? T_SVS : T_RUN;
                 end else if (fc_pending && a_state[1]) begin
                     direct <= 0; fc_pending <= 0;
                     tgt_read <= 1; low_seen <= 0; tst <= T_RUN;
@@ -269,20 +292,24 @@ module nds_apf_host #(
                     // (writes during the flush bring another sv_dirty: the next flush follows them)
                     if (!sv_dirty) sv_pend <= 0;
                     tst <= T_SVS;
+                end else if (GBA_FILE != 0 && gs_pend && gs_ok && !sv_hold && a_state[1]) begin
+                    if (!gs_dirty) gs_pend <= 0;
+                    x_on <= 1; x_op <= 2'd3; tst <= T_SVS;
                 end
             end
             T_RUN: begin
-                if (!tgt_done) begin low_seen <= 1; tgt_read <= 0; tgt_write <= 0; end
+                if (!tgt_done) begin low_seen <= 1; tgt_read <= 0; tgt_write <= 0; tgt_getfile <= 0; tgt_openfile <= 0; end
                 if (low_seen && tgt_done) begin
                     err <= tgt_err;
-                    tgt_sv <= 0;
-                    tst <= tgt_sv ? T_IDLE : direct ? T_DONE : T_MARK;
+                    tgt_sv <= 0; x_on <= 0;
+                    if (x_on && x_op == 2'd2 && tgt_err == 0) gs_ok <= 1;
+                    tst <= tgt_sv || (x_on && x_op == 2'd3) ? T_IDLE : direct ? T_DONE : T_MARK;
                 end
             end
             // nds_save_read drops the old run's fill count in the clock after sv_start, so sv_ready is the new run's
             // from T_SVW on; the parameters change one clock before the command's edge
-            T_SVS: begin tgt_sv <= 1; tst <= T_SVW; end
-            T_SVW: if (sv_ready) begin tgt_write <= 1; low_seen <= 0; tst <= T_RUN; end
+            T_SVS: begin tgt_sv <= !x_on; tst <= T_SVW; end
+            T_SVW: if (sv_ready) begin tgt_write <= !(x_on && x_op == 2'd1); tgt_openfile <= x_on && x_op == 2'd1; low_seen <= 0; tst <= T_RUN; end
             T_MARK: if (!bridge_wr) begin
                 // after the command's last data word (FIFO order), in a clock
                 // with no bridge write to share the FIFO port with
@@ -327,9 +354,12 @@ module nds_apf_host #(
     wire [13:0] fslot = FC_RAM != 0 ? fc_slot : fslot_m;
     (* ramstyle = "logic" *) reg [19:0] load_next [0:2];
     wire in_ndt = bridge_addr[31:20] == NDT_WIN[31:20];
-    // the GBA slot's files (nds_gbaslot mode 3): the save (ID 14, up to 132 KiB) and the ROM (ID 13), of which only the
-    // first 512 bytes are kept, at SDRAM bytes 0xC0000 and 0xE1000, between VRAM and the WiFi block's memory
-    wire in_gsave = bridge_addr[31:20] == 12'h740, in_grom = bridge_addr[31:9] == 23'h3B_0000;
+    // the GBA slot's files (nds_gbaslot mode 3): the save (ID 14, 128 KiB) and the ROM (ID 13), of which only the
+    // first 512 bytes are kept, at SDRAM bytes 0xC0000 and 0xE1000, between VRAM and the WiFi block's memory; then the
+    // path the save is opened by, at 0xE1200
+    wire in_gsave = bridge_addr[31:17] == GSAVE_WIN[31:17], in_grom = bridge_addr[31:9] == 23'h3B_0000;
+    wire in_gpath = bridge_addr[31:9] == GPATH_WIN[31:9];
+    always @(posedge clk) if (reset) gba_rom <= 0; else if (bridge_wr && in_grom) gba_rom <= 1;
     wire in_save = SAVE_POS >= 0 && bridge_addr[31:20] == SAVE_WIN[31:20];
     wire in_diag = DIAG_LOAD != 0 && bridge_addr[31:19] == DIAG_WIN[31:19];   // (512 KiB)
     reg clr_pend = 1;                       // the power-up write of 0 to the tables' magic
@@ -369,9 +399,9 @@ module nds_apf_host #(
             f_wr <= 1;
             f_data <= {1'b0, DIAG_BASE_W + {7'b0, bridge_addr[18:2]}, bridge_wr_data};
         end
-        if (bridge_wr && (in_gsave || in_grom)) begin
+        if (bridge_wr && (in_gsave || in_grom || in_gpath)) begin
             f_wr <= 1;
-            f_data <= {1'b0, in_grom ? {17'h00708, bridge_addr[8:2]} : {6'h00, 2'b11, bridge_addr[17:2]}, bridge_wr_data};
+            f_data <= {1'b0, in_gsave ? {9'h006, bridge_addr[16:2]} : {16'h0384, in_gpath, bridge_addr[8:2]}, bridge_wr_data};
         end
         if (bridge_wr && in_fetch) begin
             f_wr <= 1;

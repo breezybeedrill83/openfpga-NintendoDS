@@ -102,7 +102,7 @@ def main():
         (core / name).write_text(json.dumps(value, indent=2) + '\n')
     write('core.json', {'core': {
         'magic': 'APF_VER_1',
-        'metadata': {'platform_ids': [PLATFORM], 'shortname': 'NintendoDSDiag' if diag else 'NintendoDS',
+        'metadata': {'platform_ids': [PLATFORM, 'gba'], 'shortname': 'NintendoDSDiag' if diag else 'NintendoDS',
                      'description': desc,
                      'author': 'breezybeedrill83', 'url': 'https://github.com/breezybeedrill83/openfpga-NintendoDS', 'version': VERSION, 'date_release': '2026-10-23'},
         'framework': {'target_product': 'Analogue Pocket', 'version_required': '1.1',
@@ -136,12 +136,14 @@ def main():
         # Assets/nds/GuardianSoul.NintendoDS/ (the core's own folder, so Assets/nds/common stays the user's; parameters bit 1 asks for that folder)
         + [{'name': 'Boot ROM', 'id': 12, 'required': True, 'parameters': '0x0A', 'filename': 'nds_boot.bin',
             'size_exact': 16384, 'address': '0x10300000'},
-           # the GBA slot's files (GBA Slot: ROM File). The ROM is picked in the menu (bit 0), kept (bit 9), and the
-           # core starts over with it (bit 7); the save is Saves/nds/common/<DS game>.gsv, written back on quit
-           {'name': 'GBA ROM', 'id': 13, 'required': False, 'parameters': '0x289', 'extensions': ['gba'],
+           # the GBA slot's files (GBA Slot: ROM File). The ROM is picked in the menu (bit 0) from Assets/gba (bits 25:24:
+           # the second platform), kept (bit 9), and the core starts over with it (bit 7). Its save has no name here: the
+           # core opens the GBA cores' own file, the ROM's path under Saves with .sav (sw/scpu/cache.c gba_open), and
+           # writes it when the game has (nds_apf_host GBA_FILE)
+           {'name': 'GBA ROM', 'id': 13, 'required': False, 'parameters': '0x1000289', 'extensions': ['gba'],
             'size_maximum': '0x2000000', 'address': '0x76000000'},
-           {'name': 'GBA Save', 'id': 14, 'required': False, 'parameters': '0x84', 'nonvolatile': True,
-            'extensions': ['gsv'], 'size_maximum': '0x21000', 'address': '0x74000000'}]}})
+           {'name': 'GBA Save', 'id': 14, 'required': False, 'parameters': '0x1000000', 'deferload': True,
+            'extensions': ['sav'], 'size_maximum': '0x100000', 'address': '0x74000000'}]}})
     # nds_video: one screen, square pixels, the Pocket's own 10:9
     write('video.json', {'video': {'magic': 'APF_VER_1', 'scaler_modes': [
         {'width': 256, 'height': 230, 'aspect_w': 256, 'aspect_h': 230, 'rotation': 0, 'mirror': 0}],

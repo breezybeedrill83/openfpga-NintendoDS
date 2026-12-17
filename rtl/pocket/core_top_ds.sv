@@ -386,7 +386,10 @@ module core_top #(
     wire tgt_write, tgt_sv, sv_start, sv_ready, sv_dirty74;   // the save flush during play (nds_apf_host SAVE_FLUSH; ported from NDS Plus, GPL-3.0)
     (* altera_attribute = "-name AUTO_CLOCK_ENABLE_RECOGNITION OFF; -name ALLOW_SYNCH_CTRL_USAGE OFF" *) reg sv_hold = 1'b0;
     wire [15:0] rq_id;
-    wire tgt_read, tgt_ack, tgt_done;
+    wire tgt_read, tgt_ack, tgt_done, tgt_getfile, tgt_openfile;
+    wire [15:0] tgt_id;
+    wire [1:0] sv_sel;
+    wire gs_dirty74, gba_rom74;             // the GBA game's save file (nds_apf_host GBA_FILE)
     wire [2:0] tgt_err;
     wire [31:0] tgt_offset, tgt_bridge, tgt_length;
     wire [9:0] dt_addr;
@@ -413,11 +416,11 @@ module core_top #(
         .savestate_start(), .savestate_start_ack(1'b0), .savestate_start_busy(1'b0), .savestate_start_ok(1'b0), .savestate_start_err(1'b0),
         .savestate_load(), .savestate_load_ack(1'b0), .savestate_load_busy(1'b0), .savestate_load_ok(1'b0), .savestate_load_err(1'b0),
         .target_dataslot_read(tgt_read), .target_dataslot_write(tgt_write),
-        .target_dataslot_getfile(1'b0), .target_dataslot_openfile(1'b0),
+        .target_dataslot_getfile(tgt_getfile), .target_dataslot_openfile(tgt_openfile),
         .target_dataslot_ack(tgt_ack), .target_dataslot_done(tgt_done), .target_dataslot_err(tgt_err),
-        .target_dataslot_id(tgt_sv ? 16'd10 : 16'd1), .target_dataslot_slotoffset(tgt_offset),
+        .target_dataslot_id(tgt_id), .target_dataslot_slotoffset(tgt_offset),
         .target_dataslot_bridgeaddr(tgt_bridge), .target_dataslot_length(tgt_length),
-        .target_buffer_param_struct(32'b0), .target_buffer_resp_struct(32'b0),
+        .target_buffer_param_struct(32'h7800_0000), .target_buffer_resp_struct(32'h7800_0000),
         .datatable_addr(dt_addr), .datatable_wren(dt_wren), .datatable_data(dt_data), .datatable_q(dt_q), .datatable_hold(dt_hold));
 
     // ---------------- APF side (clk_74a): loads and ROM-cache fetches ----------------
@@ -438,10 +441,11 @@ module core_top #(
     // on (the size word is read at quit), so two flops are enough for 3 bits
     (* async_reg = "true" *) reg [2:0] save_type_s1 = 0, save_type74 = 0;
     always @(posedge clk_74a) begin save_type_s1 <= save_type_sys; save_type74 <= save_type_s1; end
-    nds_apf_host #(.FC_RAM(SHELL_CPU), .LOG_POS(4), .LOG_BYTES(LOG_BYTES), .MS_CLOCKS(MS_CLOCKS), .PASS_A(0), .SAVE_FLUSH(1),
+    nds_apf_host #(.FC_RAM(SHELL_CPU), .LOG_POS(4), .LOG_BYTES(LOG_BYTES), .MS_CLOCKS(MS_CLOCKS), .PASS_A(0), .SAVE_FLUSH(1), .GBA_FILE(SHELL_CPU != 0),
                    .SAVE_POS(6), .SAVE_BASE_W(24'h04_0000), .DIAG_POS(DIAG != 0 || PSB_ON != 0 ? 7 : -1), .DIAG_LOAD(PSB_ON != 0)) host (
         .clk(clk_74a), .reset(rst_74), .allcomplete(dataslot_allcomplete),
-        .sv_dirty(sv_dirty74), .sv_hold(sv_hold), .sv_ready(sv_ready), .sv_start(sv_start), .tgt_write(tgt_write), .tgt_sv(tgt_sv),
+        .sv_dirty(sv_dirty74), .sv_hold(sv_hold), .sv_ready(sv_ready), .sv_start(sv_start), .sv_sel(sv_sel), .gs_dirty(gs_dirty74), .gba_rom(gba_rom74),
+        .tgt_getfile(tgt_getfile), .tgt_openfile(tgt_openfile), .tgt_id(tgt_id), .tgt_write(tgt_write), .tgt_sv(tgt_sv),
         .bridge_wr(bridge_wr), .bridge_addr(bridge_addr), .bridge_wr_data(bridge_wr_data),
         .save_type(save_type74), .save_loaded(save_loaded), .save_info(save_info), .save_bytes(save_bytes),
         .dt_addr(dt_addr), .dt_wren(dt_wren), .dt_data(dt_data), .dt_q(dt_q), .dt_hold(dt_hold),
@@ -468,13 +472,13 @@ module core_top #(
     always @(posedge clk_74a) if (rst_74) info_sent <= 0; else if (sizes_valid) info_sent <= 1;
     wire info_recv;
     wire [31:0] rom_size_b;
-    wire        fw_half_b;
+    wire        fw_half_b, gba_rom_b;
     // rom_size is written once, by the host's data-table scan before
     // sizes_valid, and never again: only the toggles cross
     // (with it, whether firmware.bin is 128 KiB, bit 17 of its size (a 256 KiB one has bit 18), a DSi/3DS DS-mode dump: nds_spi mirrors it across the 256 KiB)
-    nds_bundle_cdc #(.W(33), .SOURCE_HOLDS(1)) x_info (.a_clk(clk_74a), .a_send(sizes_valid && !info_sent),
-        .a_data({sizefw[17], rom_size}),
-        .a_busy(), .b_clk(clk_bus), .b_recv(info_recv), .b_data({fw_half_b, rom_size_b}));
+    nds_bundle_cdc #(.W(34), .SOURCE_HOLDS(1)) x_info (.a_clk(clk_74a), .a_send(sizes_valid && !info_sent),
+        .a_data({gba_rom74, sizefw[17], rom_size}),
+        .a_busy(), .b_clk(clk_bus), .b_recv(info_recv), .b_data({gba_rom_b, fw_half_b, rom_size_b}));
     reg info_ok = 0;
     always @(posedge clk_bus) if (rst_bus) info_ok <= 0; else if (info_recv) info_ok <= 1;
     // the APF's date and time, once, for the RTC
@@ -623,7 +627,7 @@ module core_top #(
         .m_ready(c_ready[4]), .m_rvalid(r_valid[4]), .m_rdata(r_data4),
         .stat_clear(1'b0), .tick_ms(tick_ms), .st_lookups(st_lookups), .st_cmds(st_cmds), .st_blocks(st_blocks),
         .st_wait(st_wait), .dg_wait(diag_k_wait), .dg_cmd(diag_k_cmd),
-        .ctl_we1(ctl_we1), .ctl_take(ctl_take), .ctl_sel(ctl_sel), .ctl_pend(ctl_pend), .ctl_r0(ctl_sel ? ctl_r0 | {rtc_fw_r, 23'd0} : ctl_r0), .ctl_pen(ctl_pen), .rtc_we(rtc_fw_we));
+        .ctl_we1(ctl_we1), .ctl_take(ctl_take), .ctl_sel(ctl_sel), .ctl_pend(ctl_pend), .ctl_r0(ctl_sel ? ctl_r0 | {rtc_fw_r, gba_rom_b, 22'd0} : ctl_r0), .ctl_pen(ctl_pen), .rtc_we(rtc_fw_we));
     end else begin : g_cache
     assign fc_slot74 = 14'd0;
     assign ctl_we1 = 1'b0, ctl_take = 1'b0, ctl_sel = 1'b0, rtc_fw_we = 1'b0;
@@ -806,7 +810,7 @@ module core_top #(
     wire        diag_t_start, diag_t_stop, diag_l3d_v;
     wire [8:0]  diag_l3d_line;
     // ---------------- the GBA slot ----------------
-    wire gs_req, gs_we, gs_done;
+    wire gs_req, gs_we, gs_done, gs_wr_sys;
     wire [25:0] gs_addr;
     wire [3:0] gs_be;
     wire [31:0] gs_wdata, gs_q;
@@ -820,6 +824,7 @@ module core_top #(
         .ad_dir(gs_ad_dir), .ad_oe(gs_ad_oe), .hi_dir(gs_hi_dir), .hi_oe(gs_hi_oe),
         .cs_n(gs_cs_n), .cs2_n(gs_cs2_n), .rd_n(gs_rd_n), .wr_n(gs_wr_n),
         .m_req(gm_req), .m_we(gm_we), .m_addr(gm_addr), .m_be(gm_be), .m_wdata(gm_wdata), .m_ack(gm_ack), .m_rdata(gm_rdata));
+    assign gs_wr_sys = gm_req && gm_we && gm_ack;
 
     nds_top #(.GBA_SLOT(1), .RTC_FW(SHELL_CPU != 0), .G3D_BW(STORE_BW & 3), .A7_ITD(A7_ITD), .A7_DW(A7_DW), .A7_HS(CPU_FAST == 0 ? A7_HS : 0), .A7_ER(CPU_FAST == 0 ? A7_ER : 0), .A7_XB(CPU_FAST == 0 ? A7_XB : 0), .A9_ITCLK(A9_ITCLK), .BOOTROM("bootrom.mif"), .RAM_MOVE(RAM_MOVE), .G3D_RING3(G3D_RING3), .A9_SOLO(A9_SOLO), .SOUND(SOUND), .SND_CAPTURE(SND_CAPTURE), .GPU3D(GPU3D), .G3D_AA(G3D_AA), .G3D_TOON(G3D_TOON), .G3D_FOG(G3D_FOG), .G3D_ATEST(G3D_ATEST), .G3D_EDGE(G3D_EDGE), .G3D_SHADOW(G3D_SHADOW), .G3D_LOWER(G3D_LOWER), .G3D_TCV2W(G3D_TCV2W), .G3D_SPO(G3D_SPO), .G3D_TXD(G3D_TXD), .G3D_PXD(G3D_PXD), .G3D_FPSKIP(G3D_FPSKIP), .G3D_TRU(G3D_TRU), .G3D_FPCLR(G3D_FPCLR), .G3D_YLIM2(G3D_YLIM2), .G3D_LLR(G3D_LLR), .G3D_RPRI(G3D_RPRI), .G3D_WYLD(G3D_WYLD), .G3D_TL(G3D_TL), .G3D_PL(G3D_PL), .G3D_TCV2(G3D_TCV2), .G3D_NXB(G3D_NXB), .G3D_VREG(G3D_VREG), .G3D_DSHARE(G3D_DSHARE), .G3D_LB2(G3D_LB2), .G3D_LB1(G3D_LB1), .G3D_LOV(G3D_LOV), .G3D_EDIV4(G3D_EDIV4), .G3D_EDGE2(G3D_EDGE2), .G3D_EP2(G3D_EP2), .G3D_FDB(G3D_FDB), .G3D_PUMP(G3D_PUMP), .G3D_SWHOLD(G3D_SWHOLD), .G3D_SWPC(G3D_SWPC), .G3D_LMARK(G3D_LMARK), .G3D_SWL(G3D_SWL), .G3D_SWROUTE(G3D_SWROUTE), .G3D_LEAD(G3D_LEAD), .G3D_SL(G3D_SL), .G3D_CL(G3D_CL), .CAP_CHAIN(CAP_CHAIN), .VR_POST(VR_POST), .VR_RDB(VR_RDB), .VR_PASS(VR_PASS), .VR_WB(VR_WB), .VR_WBQ(VR_WBQ), .VR_HITB(VR_HITB), .VR_HPAIR(VR_HPAIR), .VR_CWF(VR_CWF), .VR_YIELD(VR_YIELD), .G3D_RING(RING), .A9_EVB(A9_EVB), .A9_EARLYD(A9_EARLYD), .BOOT_SRAM(BOOT_SRAM), .A9_OPT(A9_OPT), .A9_XD(A9_XD), .A9_XI(A9_XI), .A9_IWAYS(A9_IWAYS), .A7_IO(A7_IO), .DMA_UNIT(DMA_UNIT), .DMA_FILL1(DMA_FILL1), .DMA_UALL(DMA_UALL), .VR_RFIX(VR_RFIX), .DMA_RA(DMA_RA), .DMA_B8(DMA_B8), .DMA_PACE(DMA_PACE), .DMA_PACE_GX(DMA_PACE_GX), .DMA_PW(DMA_PW), .DMA_PMM(DMA_PMM), .A7_FIRST(A7_FIRST), .DMA_IOF(DMA_IOF), .GX_REL(GX_REL), .G2D_HBD(G2D_HBD), .DMA_GX(DMA_GX), .GX_GATH16(GX_GATH16), .GX_FFVTX(GX_FFVTX), .GX_TC1(GX_TC1), .GX_EAW(GX_EAW), .GX_PAR(GX_PAR), .GX_FUSD(GX_FUSD), .GX_FUZS(GX_FUZS), .GX_FUBG(GX_FUBG), .GX_MS(GX_MS), .GX_SPLIT(GX_SPLIT), .GX_ENGM10K(GX_ENGM10K), .GX_RF_PUMP(GX_RF_PUMP), .GX_RF_W2(GX_RF_W2), .G3D_VYSM10K(G3D_VYSM10K), .GX_SPAW(GX_SPAW), .GX_SPILL(GX_SPILL), .GX_SPLEAN(GX_SPLEAN), .ARM7_CACHE(ARM7_CACHE), .A7_IL(A7_IL), .A7_DL(A7_DL), .CPU_FAST(CPU_FAST), .WIFI(WIFI), .SYS_PUMP(SYS_PUMP), .G2D_MOSAIC(G2D_MOSAIC), .G2D_CAPTURE(G2D_CAPTURE), .OAM_SHARE(OAM_SHARE), .G2D_TEX_IDXW(G2D_TEX_IDXW), .G2D_HURRY(DL_PRI != 0 ? G2D_HURRY : 0), .G2D_CBD(G2D_CBD), .G2D_ER(G2D_ER), .G3D_RH_AT(DL_PRI != 0 && RING != 0 ? G3D_RH_AT : 0), .VR_PF(VR_PF), .VR_PFS(VR_PFS), .RB_M10K(RB_M10K), .VR_PH(VR_PH), .PO_WD(PO_WD), .G3D_DROP(G3D_DROP), .G3D_WQAW(G3D_WQAW), .G3D_URG(G3D_URG), .CAP_DB(CAP_DB), .G2D_OTEX_IDXW(G2D_OTEX_IDXW), .G2D_OPFT(G2D_OPFT), .G2D_CFL(G2D_CFL), .G2D_TXF(G2D_TXF), .A7_TPUMP(A7_TPUMP), .A7_IW(A7_IW), .A9_RF(A9_RF), .G3D_EDEPTH(G3D_EDEPTH), .G2D_WSPLIT(G2D_WSPLIT)) ds (.hurry2d(ds_hurry2d), .rg_hurry(ds_rg_hurry), .clk(clk_sys), .clk_cpu(clk_cpu), .clk_2x(clk_2x), .clk_sys_e(clk_sys_e), .rst(rst_sys), .rst_3d(rst_3d_s), .go(go),
         .cw_valid(cw_valid), .cw_addr(cw_addr), .cw_data(cw_data), .cw_he(cw_he), .cw_ack(cw_ack), .rg_wlast(ds_rg_wlast), .rg_wreq(ds_rg_wreq), .rg_waddr(ds_rg_waddr), .rg_wdata(ds_rg_wdata), .rg_wack(rg_wack),
@@ -893,41 +898,39 @@ module core_top #(
     // bridge_wr_data) compared where the host writes it: one flop for "slot 10" instead of the 16-bit id (DIAG's
     // second slot needs the id itself)
     localparam [15:0] SAVE_SLOT = 16'd10;
-    // the GBA slot's save file (ID 14) is the second slot read back, from where nds_apf_host put it; the Pocket keeps the
-    // file's own size, so a save with an emulator's clock behind it comes back whole
-    localparam [15:0] GBA_SLOT_ID = 16'd14;
-    reg rq_save = 1'b0, rq_gba = 1'b0;
+    reg rq_save = 1'b0;
     always @(posedge clk_74a)
         if (bridge_wr && bridge_addr[31:24] == 8'hF8 && bridge_addr[15:0] == 16'h0020) begin
-            rq_gba <= {bridge_wr_data[23:16], bridge_wr_data[31:24]} == GBA_SLOT_ID;
 `ifdef TOP_RQS_MUT
             rq_save <= {bridge_wr_data[23:16], bridge_wr_data[31:24]} == SAVE_SLOT + 16'd1;
 `else
             rq_save <= {bridge_wr_data[23:16], bridge_wr_data[31:24]} == SAVE_SLOT;
 `endif
         end
-    wire [15:0] rq_sid = DIAG != 0 || PSB_ON != 0 ? rq_id : rq_save ? SAVE_SLOT : rq_gba ? GBA_SLOT_ID : 16'hFFFF;
+    wire [15:0] rq_sid = DIAG != 0 || PSB_ON != 0 ? rq_id : rq_save ? SAVE_SLOT : 16'hFFFF;
     // the save flush (NDS Plus): 64 frames after the game's last save write a toggle to clk_74a; once the Pocket asks for a
     // slot itself (the quit) no new flush starts, so it cannot restart the ring under the Pocket's own read
+    // the GBA save (gs_wr, nds_gbaslot mode 3) the same way: one timer, a flag and a toggle each, so each file is written
+    // only when the game wrote to it
     wire sv_wr_sys;
-    reg sv_tgl = 1'b0, sv_act = 1'b0;
+    reg sv_tgl = 1'b0, sv_act = 1'b0, gs_tgl = 1'b0, gs_act = 1'b0;
     reg [5:0] sv_fr = 6'd0;
     always @(posedge clk_sys)
-        if (sv_wr_sys) begin sv_act <= 1'b1; sv_fr <= 6'd0; end
-        else if (sv_act && frame_pulse) begin
+        if (sv_wr_sys || gs_wr_sys) begin sv_act <= sv_act || sv_wr_sys; gs_act <= gs_act || gs_wr_sys; sv_fr <= 6'd0; end
+        else if ((sv_act || gs_act) && frame_pulse) begin
             sv_fr <= sv_fr + 1'b1;
-            if (&sv_fr) begin sv_act <= 1'b0; sv_tgl <= !sv_tgl; end
+            if (&sv_fr) begin sv_act <= 1'b0; gs_act <= 1'b0; sv_tgl <= sv_tgl ^ sv_act; gs_tgl <= gs_tgl ^ gs_act; end
         end
-    (* async_reg = "true" *) reg [2:0] sv_tgl74 = 3'b0;
+    (* async_reg = "true" *) reg [2:0] sv_tgl74 = 3'b0, gs_tgl74 = 3'b0;
     always @(posedge clk_74a) begin
-        sv_tgl74 <= {sv_tgl74[1:0], sv_tgl};
+        sv_tgl74 <= {sv_tgl74[1:0], sv_tgl}; gs_tgl74 <= {gs_tgl74[1:0], gs_tgl};
         sv_hold <= sv_hold || rq;
     end
-    assign sv_dirty74 = sv_tgl74[2] ^ sv_tgl74[1];
-    nds_save_read #(.BASE_W(24'h04_0000), .TWO(1), .SLOT_ID(SAVE_SLOT),
-        .SLOT_ID2(DIAG != 0 ? 16'd11 : GBA_SLOT_ID), .WIN2(DIAG != 0 ? 8'h70 : 8'h74),
-        .BASE_W2(DIAG != 0 ? 24'h10_0000 : 24'h03_0000), .WORDS2(DIAG != 0 ? 19'h2_0000 : 19'h0_8400)) save_read (.clk(clk_74a), .reset(rst_74),
-        .rq(rq), .rq_id(rq_sid), .rq_ack(rq_ack), .fl(sv_start), .ready(sv_ready), .words(save_bytes[20:2]),
+    assign sv_dirty74 = sv_tgl74[2] ^ sv_tgl74[1], gs_dirty74 = gs_tgl74[2] ^ gs_tgl74[1];
+    nds_save_read #(.BASE_W(24'h04_0000), .TWO(DIAG != 0 || PSB_ON != 0), .SLOT_ID(SAVE_SLOT),
+        .SLOT_ID2(16'd11), .WIN2(DIAG != 0 ? 8'h70 : 8'h74),
+        .BASE_W2(DIAG != 0 ? 24'h10_0000 : 24'h03_0000), .WORDS2(DIAG != 0 ? 19'h2_0000 : 19'h0_8000)) save_read (.clk(clk_74a), .reset(rst_74),
+        .rq(rq), .rq_id(rq_sid), .rq_ack(rq_ack), .fl(sv_start), .fl_sel(sv_sel), .ready(sv_ready), .words(save_bytes[20:2]),
         .bridge_rd(bridge_rd), .bridge_addr(bridge_addr), .selected(save_sel), .bridge_data(save_rd),
         .clk_bus(clk_bus), .reset_bus(rst_bus), .m_valid(c_valid[6]), .m_addr(c_addr[167:144]),
         .m_ready(c_ready[6]), .m_rvalid(r_valid[6]), .m_rdata(r_data6));

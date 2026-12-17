@@ -25,7 +25,7 @@
 // 3: no cartridge but files (data.json's GBA ROM and GBA Save): the pins as in mode 0; the ROM's first 512 bytes, all
 // that the Pokemon games read of it (the rest reads ones), and a 128 KiB flash made of the save, both in SDRAM through
 // m_*. The flash takes ID, bank, 4 KiB sector erase, byte program and reset, as the games' own code sends them; no
-// whole-chip erase. An erase keeps the DS waiting for its 1,024 words. nds_save_read writes the save back on quit.
+// whole-chip erase. An erase keeps the DS waiting for its 1,024 words. nds_apf_host GBA_FILE loads the save and writes it back.
 //
 // The ARM9's reads come as whole words (arm9_mem asks for the word and picks the bytes), so a word read on the 8-bit
 // save bus is four bytes, each from its own address. Flash status polling sees extra reads; they change nothing.

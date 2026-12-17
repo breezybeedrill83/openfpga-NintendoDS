@@ -32,13 +32,18 @@ module nds_save_read #(
     parameter [15:0] SLOT_ID2 = 16'd11,
     parameter [7:0] WIN2 = 8'h70,
     parameter [23:0] BASE_W2 = 24'h10_0000,
-    parameter [18:0] WORDS2 = 19'h2_0000
+    parameter [18:0] WORDS2 = 19'h2_0000,
+    // a third range, read only by runs started with fl (core_top_ds: the path the GBA save is opened by)
+    parameter [7:0] WIN3 = 8'h78,
+    parameter [23:0] BASE_W3 = 24'h03_8480,   // (as BASE_W2: no bits under WORDS3's)
+    parameter [18:0] WORDS3 = 19'd66
 ) (
     // APF side
     input wire clk, reset,
     input wire rq, input wire [15:0] rq_id,   // core_bridge_cmd dataslot_requestread(_id), held until ack
     output wire rq_ack,
     input wire fl,                            // one clock: start a run without a 0x0080 (the save flush during play)
+    input wire [1:0] fl_sel,                  // of which range: 0 the save, 1 the second slot, 2 the third range
     output wire ready,                        // the run's first words are in the ring
     input wire [18:0] words,                  // save size in words: static (the boot program's save type), so
                                               // both clocks read it directly (as core_top_ds's save facts)
@@ -59,7 +64,7 @@ module nds_save_read #(
     // ---------------- APF side ----------------
     reg [1:0] gen = 0;
     reg rq_d = 0, rd_d = 0;
-    reg sel2 = 0;                             // the run serves the second slot (TWO)
+    reg [1:0] sel = 0;                        // the run's range: 1 the second slot (TWO), 2 the third
     reg [8:0] ra = 9'h1FF;                    // the last word read (a new run: -1)
     wire is1 = rq_id == SLOT_ID, is2 = TWO && rq_id == SLOT_ID2;
     wire start = rq && (is1 || is2) && !rq_d || fl;
@@ -68,38 +73,39 @@ module nds_save_read #(
     // core_bridge_cmd samples the ack from the clock it raises rq and sets rq_id,
     // so a clock with rq low must not acknowledge
     assign rq_ack = rq && (!(is1 || is2) || rq_d && ready);
-    assign selected = bridge_addr[31:24] == (sel2 ? WIN2 : WIN);
+    assign selected = bridge_addr[31:24] == (sel[1] ? WIN3 : sel[0] ? WIN2 : WIN);
     wire strobe = bridge_rd && !rd_d && selected;
     always @(posedge clk) if (strobe) bridge_data <= ring[bridge_addr[9:2]];
     always @(posedge clk) begin
         rq_d <= rq && (is1 || is2); rd_d <= bridge_rd;
-        if (reset) begin gen <= 0; ra <= 9'h1FF; sel2 <= 0; end
-        else if (start) begin gen <= {gen[0], !gen[1]}; ra <= 9'h1FF; sel2 <= is2 && !fl; end
+        if (reset) begin gen <= 0; ra <= 9'h1FF; sel <= 0; end
+        else if (start) begin gen <= {gen[0], !gen[1]}; ra <= 9'h1FF; sel <= fl ? fl_sel : {1'b0, is2}; end
         else if (strobe) ra <= bridge_addr[10:2];
     end
-    wire sel2_c;
+    wire [1:0] sel_c;
     wire [1:0] gen_c;
     wire [8:0] ra_b;
-    nds_bundle_cdc #(.W(12)) x_cmd (.a_clk(clk), .a_send(1'b1), .a_data({sel2, gen, ra}), .a_busy(),
-        .b_clk(clk_bus), .b_recv(), .b_data({sel2_c, gen_c, ra_b}));
+    nds_bundle_cdc #(.W(13)) x_cmd (.a_clk(clk), .a_send(1'b1), .a_data({sel, gen, ra}), .a_busy(),
+        .b_clk(clk_bus), .b_recv(), .b_data({sel_c, gen_c, ra_b}));
 
     // ---------------- SDRAM side ----------------
     reg [1:0] gen_b = 0, done = 0;
-    reg busy = 0, issued = 0, sel2_b = 0;
+    reg busy = 0, issued = 0;
+    reg [1:0] sel_b = 0;
     reg [18:0] wp = 0;                        // words filled
     wire [8:0] pos = wp[8:0] - ra_b;
     // (pos above 384: a read past the fill, which the Pocket never does; filling goes on)
-    wire [18:0] n_b = sel2_b ? WORDS2 : words;
+    wire [18:0] n_b = sel_b[1] ? WORDS3 : sel_b[0] ? WORDS2 : words;
     // (the end: wp first has all of the size's bits at the size itself, whatever the size)
     wire more = (wp & n_b) != n_b && (pos <= AHEAD || pos[8:7] == 2'b11);
     assign m_valid = busy;
-    assign m_addr = (sel2_b ? BASE_W2 : BASE_W) | {5'b0, wp};       // (bases at multiples of 1 MiB)
+    assign m_addr = (sel_b[1] ? BASE_W3 : sel_b[0] ? BASE_W2 : BASE_W) | {5'b0, wp};       // (bases at multiples of 1 MiB)
     always @(posedge clk_bus) begin
         if (reset_bus) begin gen_b <= 0; done <= 0; busy <= 0; issued <= 0; wp <= 0; end
         else begin
             if (!busy && !issued) begin
                 // a new run starts once no word of the old one is on its way
-                if (gen_c != gen_b) begin gen_b <= gen_c; sel2_b <= TWO && sel2_c; wp <= 0; end
+                if (gen_c != gen_b) begin gen_b <= gen_c; sel_b <= sel_c; wp <= 0; end
                 else if (more) busy <= 1;
                 else done <= gen_b;
             end

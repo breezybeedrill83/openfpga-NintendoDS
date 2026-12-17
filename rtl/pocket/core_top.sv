@@ -231,7 +231,7 @@ module core_top #(
         .clk(clk_74a), .reset(rst_74), .allcomplete(dataslot_allcomplete),
         .bridge_wr(bridge_wr), .bridge_addr(bridge_addr), .bridge_wr_data(bridge_wr_data),
         .save_type(save_type), .save_loaded(save_loaded), .save_info(save_info), .save_bytes(save_bytes),
-        .dt_addr(dt_addr), .dt_wren(dt_wren), .dt_data(dt_data), .dt_q(dt_q), .dt_hold(1'b0),
+        .dt_addr(dt_addr), .dt_wren(dt_wren), .dt_data(dt_data), .dt_q(dt_q), .dt_hold(1'b0), .gs_dirty(1'b0),
         .tgt_read(tgt_read), .tgt_offset(tgt_offset), .tgt_bridge(tgt_bridge), .tgt_length(tgt_length),
         .tgt_ack(tgt_ack), .tgt_done(tgt_done), .tgt_err(tgt_err),
         .f_wr(f_wr), .f_data(f_wdata), .fc_recv(fc_recv), .fc_data(fc_data74),
