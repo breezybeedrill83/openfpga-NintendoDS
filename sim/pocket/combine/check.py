@@ -1,7 +1,7 @@
 import sys,os,glob,numpy as np
 sys.path.insert(0,os.path.dirname(os.path.abspath(__file__))); import model
-def rd(p):
-    d=open(p,'rb').read().split(b'\n',3); w,h=map(int,d[1].split()); return np.frombuffer(d[3],np.uint8).reshape(h,w,3)
+def rd(p):                                                        # P6, its header on one line or several
+    d=open(p,'rb').read(); t=d.split(maxsplit=4); w,h=int(t[1]),int(t[2]); return np.frombuffer(d[len(d)-w*h*3:],np.uint8).reshape(h,w,3)
 src=sorted(glob.glob(sys.argv[1]+'/*.ppm')); out=sorted(glob.glob(sys.argv[2]+'/*.ppm')); bad=0; n=[0]*4
 for i,(m,o) in enumerate(model.run([rd(p) for p in src])):
     if i>=len(out): break

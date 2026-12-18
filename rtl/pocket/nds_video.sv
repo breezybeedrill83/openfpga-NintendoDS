@@ -14,7 +14,7 @@
 // old red line and the random first-line pixels on #217), and the lead line
 // plus 230 is odd.
 // One screen, 256 x 230 (10:9, the Pocket's shape), scaler slot 0: the top screen full width and, under it, the touch
-// screen's buttons, cut from the bottom screen at 1:1 (nds_combine: Pokemon Platinum's battles); or the bottom screen
+// screen's buttons, cut from the bottom screen at 1:1 (nds_combine: Pokemon Black and White's battles); or the bottom screen
 // alone when a page of it is up (Bag, party, a double battle's targets, HeartGold's menus) or with flip (SELECT + L or R, and in touch mode). Rows 0-191 (0-143 with
 // the moves up) go out live; the rest are 4,096-clock lines from DS line 195 (147). The bottom screen's lines are
 // written to SDRAM (BUF_W, 128 words per line) when they are complete and read back into a two-line ring.
@@ -67,7 +67,7 @@ module nds_video #(parameter [23:0] BUF_W = 24'h38_0000) (
     reg [8:0] dl = 0;
     wire [1:0] cb_mode;                     // combined: what the last whole frame showed (nds_combine)
     wire cb_cmd, cb_sel, cb_ask, cb_no, cb_ball;
-    wire [1:0] cb_kind;
+    wire [1:0] cb_kind, cb_cur;
     reg cb_page = 0, cb_moves = 0;          // ... taken for the frame being drawn (line 0) / sent (line 2)
     reg cb_page_o = 0, cb_moves_o = 0;
     reg top_a = 0;                          // engine A is the top screen at line 0 (NDS_SWAP_LINE0_MUT: the frame's)
@@ -121,7 +121,7 @@ module nds_video #(parameter [23:0] BUF_W = 24'h38_0000) (
 
     nds_combine combine (.clk(clk), .reset(reset), .en(1'b1), .frame_end(line_start && vcount == 9'd193),
         .px_valid(px_valid), .bot_px(bot_px), .px_line(px_line), .px_x(px_x), .px_rgb(px_rgb),
-        .mode(cb_mode), .cmd(cb_cmd), .ask(cb_ask), .kind(cb_kind), .sel(cb_sel), .sel_no(cb_no), .ball(cb_ball));
+        .mode(cb_mode), .cmd(cb_cmd), .ask(cb_ask), .kind(cb_kind), .sel(cb_sel), .cur(cb_cur), .sel_no(cb_no), .ball(cb_ball));
 
     // ---------------- the bottom screen to SDRAM ----------------
     // two-line stage of RGB565 pairs; a line is written once its x = 255 is in
@@ -260,11 +260,17 @@ module nds_video #(parameter [23:0] BUF_W = 24'h38_0000) (
     reg [31:0] ring_q = 0;
     reg [17:0] live_q = 0;
     reg de1 = 0, hs1 = 0, vs1 = 0, buf1 = 0, half1 = 0, lead1 = 0, hl1 = 0;
-    // the combined layout marks a chosen FIGHT itself: the game's own corners round it are not in the cut
-    // (a prompt's chosen button is marked the same way)
-    wire hl = !cb_moves_o && cb_sel && (cb_ask
-        ? (k >= 8'd19) == cb_no && (buf_x < 9'd2 || buf_x > 9'd253 || k < 8'd2 || k == 8'd18 || k == 8'd19 || k == 8'd20 || k == 8'd37)
-        : buf_x < 9'd76 && (buf_x < 9'd2 || buf_x > 9'd73 || k < 8'd2 || k > 8'd35));
+    // the combined layout marks the command the game's cursor is on (BreezyDS2: Black and White): the game's own
+    // brackets round it are not in the cut. Its place in the strip (sim/pocket/combine/model.py TILE)
+    reg [7:0] t_a, t_z;
+    always @* case (cb_cur)
+        2'd0: begin t_a = 8'd0;   t_z = 8'd75;  end
+        2'd1: begin t_a = 8'd76;  t_z = 8'd127; end
+        2'd2: begin t_a = 8'd128; t_z = 8'd179; end
+        default: begin t_a = 8'd180; t_z = 8'd255; end
+    endcase
+    wire [8:0] t_d = buf_x - {1'b0, t_a}, t_e = {1'b0, t_z} - buf_x;
+    wire hl = !cb_moves_o && cb_sel && !t_d[8] && !t_e[8] && (t_d < 9'd2 || t_e < 9'd2 || k < 8'd2 || k > 8'd35);
     always @(posedge clk) begin
         hl1 <= hl;
         ring_q <= ring[{k[0], buf_x[7:1]}];
