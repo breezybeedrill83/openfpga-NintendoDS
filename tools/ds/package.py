@@ -36,7 +36,8 @@ def art(png, size):
     return (ROOT / 'support/pocket-art' / png).with_suffix('.bin').read_bytes()
 
 ROOT = Path(__file__).resolve().parents[2]
-AUTHOR, SHORT = 'breezybeedrill83', 'BreezyDS'
+AUTHOR, SHORT = 'breezybeedrill83', 'BreezyDS2'
+GBA = False   # BreezyDS2 (Black, White, Black 2, White 2): no GBA slot, so no gba platform, GBA files or GBA Slot setting (core_top_ds GBA_SLOT 0)
 CORE = f'{AUTHOR}.{SHORT}'   # the core's folder: installs beside GuardianSoul's core
 PLATFORM = 'nds'  # the maintainer 2026-11-06: as the other cores (gba, n64); the release's platform
 VERSION = '0.1.0'
@@ -74,7 +75,7 @@ def main():
     global CORE
     diag = '--diag' in sys.argv[3:]
     desc = next((a.split('=', 1)[1] for a in sys.argv[3:] if a.startswith('--desc=')),
-                'DS Pokemon gen 4 on one screen. Based on GuardianSoul 0.5.6')
+                'DS Pokemon gen 5 on one screen. Based on GuardianSoul 0.5.6')
     if diag:
         CORE = f'{AUTHOR}.{SHORT}Diag'
     rbf, out = Path(sys.argv[1]), Path(sys.argv[2])
@@ -103,7 +104,7 @@ def main():
         (core / name).write_text(json.dumps(value, indent=2) + '\n')
     write('core.json', {'core': {
         'magic': 'APF_VER_1',
-        'metadata': {'platform_ids': [PLATFORM, 'gba'], 'shortname': CORE.split('.')[1],
+        'metadata': {'platform_ids': [PLATFORM] + (['gba'] if GBA else []), 'shortname': CORE.split('.')[1],
                      'description': desc,
                      'author': AUTHOR, 'url': 'https://github.com/breezybeedrill83/openfpga-NintendoDS', 'version': VERSION, 'date_release': '2026-12-17'},
         'framework': {'target_product': 'Analogue Pocket', 'version_required': '1.1',
@@ -137,6 +138,7 @@ def main():
         # Assets/nds/GuardianSoul.NintendoDS/ (the core's own folder, so Assets/nds/common stays the user's; parameters bit 1 asks for that folder)
         + [{'name': 'Boot ROM', 'id': 12, 'required': True, 'parameters': '0x0A', 'filename': 'nds_boot.bin',
             'size_exact': 16384, 'address': '0x10300000'},
+           ] + ([
            # the GBA slot's files (GBA Slot: ROM File). The ROM is picked in the menu (bit 0) from Assets/gba (bits 25:24:
            # the second platform), kept (bit 9), and the core starts over with it (bit 7). Its save has no name here: the
            # core opens the GBA cores' own file, the ROM's path under Saves with .sav (sw/scpu/cache.c gba_open), and
@@ -144,7 +146,7 @@ def main():
            {'name': 'GBA ROM', 'id': 13, 'required': False, 'parameters': '0x1000289', 'extensions': ['gba'],
             'size_maximum': '0x2000000', 'address': '0x76000000'},
            {'name': 'GBA Save', 'id': 14, 'required': False, 'parameters': '0x1000000', 'deferload': True,
-            'extensions': ['sav'], 'size_maximum': '0x100000', 'address': '0x74000000'}]}})
+            'extensions': ['sav'], 'size_maximum': '0x100000', 'address': '0x74000000'}] if GBA else [])}})
     # nds_video: one screen, square pixels, the Pocket's own 10:9
     write('video.json', {'video': {'magic': 'APF_VER_1', 'scaler_modes': [
         {'width': 256, 'height': 230, 'aspect_w': 256, 'aspect_h': 230, 'rotation': 0, 'mirror': 0}],
@@ -163,7 +165,7 @@ def main():
     # Core Settings: tools/ds/settings.py, the same table the RTL header comes from
     sys.path.insert(0, str(ROOT / 'tools/ds'))
     from settings import interact_variables
-    write('interact.json', {'interact': {'magic': 'APF_VER_1', 'variables': interact_variables(),
+    write('interact.json', {'interact': {'magic': 'APF_VER_1', 'variables': [v for v in interact_variables() if GBA or v.get('name') != 'GBA Slot'],
                                          'messages': []}})
     write('variants.json', {'variants': {'magic': 'APF_VER_1', 'variant_list': []}})
     write('audio.json', {'audio': {'magic': 'APF_VER_1'}})
