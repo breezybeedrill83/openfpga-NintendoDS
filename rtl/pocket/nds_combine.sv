@@ -32,8 +32,8 @@ module nds_combine (
     reg s_red = 0, s_r2 = 0, s_b0 = 0, s_b1 = 0, s_b2 = 0, s_sel = 0, s_g0 = 0, s_g1 = 0, s_w = 0, s_ob = 0, s_y = 0, s_n = 0, s_gap = 0,
         s_c0 = 0, s_c1 = 0, s_mark = 0, s_green = 0, s_q0 = 0, s_q1 = 0, s_ball = 0, s_k = 0;
     // A battle's Bag and party dim the message box to 9/16, {35, 35, 35}, and keep it; the battle's end fades it to black
-    // in 16 steps of two frames, three of them in 32-47 (pokeplatinum battle_display.c). So: this grey for 8 frames.
-    wire mid  = grey && r[5:4] == 2'd2;
+    // in 16 steps of two frames, two of them in 32-39 (pokeplatinum battle_display.c). So: this grey for 8 frames.
+    wire mid  = grey && r[5:3] == 3'd4;
     wire dark = r < 6'd4 && g < 6'd4 && b < 6'd4;
     reg [2:0] gc = 0;
     // Outside battles, HeartGold and SoulSilver: their menu is on the touch screen, at rest {6, 50, 28} at its left; while it

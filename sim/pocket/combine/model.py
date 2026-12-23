@@ -22,7 +22,7 @@ def classify(t,b,st):
     battle=ask or fight or four; mark=q(s(t,175,220),(60,63),(44,47),(48,51)); green=q(s(b,100,10),(4,7),(50,51),(28,31))
     yn=not battle and not hold and (mark or mk>1) and grey(s(b,85,20)) and grey(s(b,133,20))
     if green: look=all(q(p,(56,57),(58,59),(58,59)) for p in (g0,g1))
-    over=max(g1)<4; still=all(grey(p) and 32<=p[0]<48 for p in (g0,g1))
+    over=max(g1)<4; still=all(grey(p) and 32<=p[0]<40 for p in (g0,g1))
     bag=hold>0 and not green and not over and (still and gc==7 or mode==3 and min(g1)<59)
     mk2=mk>0 and (mk2 or mark and mk<16 and not hold); page=look or bag or mk2 and not green
     nx=(120 if battle or bag else 0 if over else max(hold-1,0),look,17 if mark else max(mk-1,0),mk2 and not(battle or yn or look or bag),lone+1 if fight and not b1 else 0,min(gc+1,7) if still else 0)
