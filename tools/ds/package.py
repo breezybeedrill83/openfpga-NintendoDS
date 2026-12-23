@@ -39,7 +39,7 @@ ROOT = Path(__file__).resolve().parents[2]
 AUTHOR, SHORT = 'breezybeedrill83', 'BreezyDS'
 CORE = f'{AUTHOR}.{SHORT}'   # the core's folder: installs beside GuardianSoul's core
 PLATFORM = 'nds'  # the maintainer 2026-11-06: as the other cores (gba, n64); the release's platform
-VERSION = '0.1.0'
+VERSION = '0.1.1'
 
 NOTICE = """The Nintendo DS core for Analogue Pocket is distributed under the GNU General
 Public License, version 3 or (at your option) any later version. It contains
@@ -105,7 +105,7 @@ def main():
         'magic': 'APF_VER_1',
         'metadata': {'platform_ids': [PLATFORM, 'gba'], 'shortname': CORE.split('.')[1],
                      'description': desc,
-                     'author': AUTHOR, 'url': 'https://github.com/breezybeedrill83/openfpga-NintendoDS', 'version': VERSION, 'date_release': '2026-12-17'},
+                     'author': AUTHOR, 'url': 'https://github.com/breezybeedrill83/openfpga-NintendoDS', 'version': VERSION, 'date_release': '2026-12-23'},
         'framework': {'target_product': 'Analogue Pocket', 'version_required': '1.1',
                       'sleep_supported': False, 'dock': {'supported': True, 'analog_output': False},
                       'hardware': {'link_port': False, 'cartridge_adapter': 0}},

@@ -36,6 +36,7 @@ module nds_video #(parameter [23:0] BUF_W = 24'h38_0000) (
     input wire clk, reset,
     input wire vid_t,                       // toggles on every clk_vid edge (the output phase)
     input wire flip,                        // the other screen: the bottom one, or the top one when a page is up
+    output wire page,                       // a page is up (nds_controls: what SELECT + L or R then turns)
     input wire touch, pen,
     input wire [7:0] cur_x, cur_y,
     // the DS
@@ -66,6 +67,7 @@ module nds_video #(parameter [23:0] BUF_W = 24'h38_0000) (
     reg [12:0] hc = 0;                      // clk_sys clocks into the DS line (0..4259)
     reg [8:0] dl = 0;
     wire [1:0] cb_mode;                     // combined: what the last whole frame showed (nds_combine)
+    assign page = cb_mode == 2'd3;
     wire cb_cmd, cb_sel, cb_ask, cb_no, cb_ball;
     wire [1:0] cb_kind;
     reg cb_page = 0, cb_moves = 0;          // ... taken for the frame being drawn (line 0) / sent (line 2)
