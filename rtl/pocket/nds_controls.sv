@@ -93,6 +93,7 @@ module nds_controls #(
     input wire [1:0] rotation,              // Screen Mode Rotate CW/CCW: 0 off, 1 left (CCW), 2 right (CW)
     input wire [1:0] layout_set,            // Screen Layout
     input wire set_new,                     // pulse: the settings above changed
+    input wire page,                        // the one screen shows a touch-screen page by itself (nds_video), any clock
     output wire [1:0] layout,               // 3 one screen (combined), 2 the bottom screen (SELECT + L or R, each way)
     output wire touch,                      // touch mode, in effect (not in top only)
     output wire cursor,                     // draw the cursor
@@ -112,8 +113,12 @@ module nds_controls #(
 );
     localparam UP = 0, DOWN = 1, LEFT = 2, RIGHT = 3, R3 = 13, START = 15;
     wire setup = 1'b0;                      // (no Touch: Mark Points here: its picture needs nds_video's overlay)
-    reg flip = 0;
-    assign layout = {1'b1, !flip};
+    // SELECT + L/R while a page is up turns that page only: it ends with the page, or the page's end would bring the
+    // bottom screen back
+    reg flip = 0, pflip = 0;
+    (* async_reg = "true" *) reg page1 = 0, page2 = 0;
+    always @(posedge clk) begin page1 <= page; page2 <= page1; end
+    assign layout = {1'b1, !(page2 ? pflip : flip)};
     wire top_only = 1'b0;                   // (both show the touch screen: one screen turns to it in touch mode)
     wire [15:0] buttons;
     wire [5:0] combos;
@@ -160,9 +165,10 @@ module nds_controls #(
     always @(posedge clk) begin
         c_touch_q <= c_touch;
         if (reset) begin
-            flip <= 0; touch_on <= 0;
+            flip <= 0; pflip <= 0; touch_on <= 0;
         end else begin
-            if (act) flip <= !flip;
+            if (act && !page2) flip <= !flip;
+            pflip <= page2 && (pflip ^ act);
             if (touch_tgl) touch_on <= !touch_on;
         end
     end

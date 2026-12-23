@@ -691,6 +691,7 @@ module core_top #(
 
     // ---------------- controls (clk_bus) ----------------
     wire [1:0] layout_sel;
+    wire view_page;                        // nds_video: a touch-screen page is up
     wire touch, cursor, pen;
     wire [7:0] cur_x, cur_y, pen_x, pen_y;
     wire [15:0] ds_keys;
@@ -729,7 +730,7 @@ module core_top #(
                .gest({set_b[SET_Y_IN_TOUCH_MODE_BIT +: 4], set_b[SET_X_IN_TOUCH_MODE_BIT +: 4],
                set_b[SET_B_IN_TOUCH_MODE_BIT +: 4], set_b[SET_A_IN_TOUCH_MODE_BIT +: 4]}),
         .dpad(set_b[SET_DPAD_CURSOR_BIT +: SET_DPAD_CURSOR_W]), .rotation(2'd0), .layout_set(2'd0), .set_new(1'b0),
-        .layout(layout_sel), .touch(touch), .cursor(cursor), .pen(pen), .cur_x(cur_x), .cur_y(cur_y), .pen_x(pen_x), .pen_y(pen_y), .ds_keys(ds_keys),
+        .page(view_page), .layout(layout_sel), .touch(touch), .cursor(cursor), .pen(pen), .cur_x(cur_x), .cur_y(cur_y), .pen_x(pen_x), .pen_y(pen_y), .ds_keys(ds_keys),
         .pen_take(pen_b), .io_we1(ctl_we1), .io_take(ctl_take), .io_sel(ctl_sel), .io_wd(k_wdata), .io_pend(ctl_pend),
         .io_r0(ctl_r0), .io_pen(ctl_pen));
     // APF order -> DS order (A B Sel Start Right Left Up Down R L X Y)
@@ -970,7 +971,7 @@ module core_top #(
     wire s_de, s_hs, s_vs;
     reg vid_t = 0;                          // nds_video's output phase
     always @(posedge clk_vid) vid_t <= !vid_t;
-    nds_video video (.clk(clk_sys), .reset(rst_sys), .vid_t(vid_t), .flip(layout_sel == 2'd2 || touch), .touch(cursor), .pen(pen),
+    nds_video video (.clk(clk_sys), .reset(rst_sys), .vid_t(vid_t), .flip(layout_sel == 2'd2 || touch), .page(view_page), .touch(cursor), .pen(pen),
         // the drawn cursor is the pen's point: it follows a gesture and returns to the cursor after it
         // (docs/touch-gestures.md; pen_x/pen_y are cur_x/cur_y when no gesture runs)
         .cur_x(pen_x), .cur_y(pen_y),

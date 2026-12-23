@@ -10,7 +10,7 @@ TILE=[]; _x=0
 for _c,_ in CMD: TILE.append((_x,_x+len(_c)-1)); _x+=len(_c)
 MOV=rng((32,74),(80,122))                                         # the moves' two rows (or targets, or a prompt's bars)
 WIN=[(25,8),(145,8),(153,96),(145,184)]                           # the cursor's windows (row, x of 8): FIGHT BAG RUN POKeMON
-def classify(t,b,hold):
+def classify(t,b,hold,pc):
     s=lambda a,y,x:[int(v) for v in a[y,x]]
     red=lambda p:p[0]>=40 and p[1]<4 and 6<=p[2]<14
     light=lambda p:p[0]>=50 and p[1]>=50 and p[2]>=52
@@ -23,20 +23,22 @@ def classify(t,b,hold):
     m=s(t,188,128); mb=m[0]-m[1]>=12 and -2<=m[1]-m[2]<=2
     cmd=red(s(b,40,128)) and light(s(b,125,128)) and dark(s(b,170,40))
     mov=white(s(b,60,20)) and mdark(s(b,40,128)) and light(s(b,170,40))
-    page=hold>0 and mb and not cmd and not mov and not(dim(s(b,4,40)) and dim(s(b,4,128))) and not(black(s(b,100,128)) and black(s(b,150,128)))
+    end=black(m) or white(m)
+    pg=hold>0 and not end and mb and not cmd and not mov and not(dim(s(b,4,40)) and dim(s(b,4,128))) and not(black(s(b,100,128)) and black(s(b,150,128)))
+    page=pg and pc==15
     c=[any(mag(s(b,y,x)) for x in range(x0,x0+8)) for y,x0 in WIN]
     mode=1 if cmd else 2 if mov else 3 if page else 0
     cur=3 if c[3] else 2 if c[2] else 1 if c[1] else 0
-    return mode,(cmd and any(c)),cur,(120 if mode else max(hold-1,0))
+    return mode,(cmd and any(c)),cur,(120 if mode else 0 if end else max(hold-1,0)),(min(pc+1,15) if pg else 0)
 def x8(a): return (a<<2|a>>4).astype(np.uint8)                   # 6 bits as the live path sends them
 def x565(a):                                                      # the buffered path: RGB565
     r,g,b=a[...,0]>>1,a[...,1],a[...,2]>>1
     return np.stack([r<<3|r>>2,g<<2|g>>4,b<<3|b>>2],-1).astype(np.uint8)
 def run(frames):
     """frames: 384x256x3 arrays, 8 bits. Yields (mode, 230x256x3)."""
-    st=(0,False,0,0)
+    st=(0,False,0,0,0)
     for f in frames:
-        f=f>>2; t,b=f[:192],f[192:]; last=st[0]; st=classify(t,b,st[3]); o=np.zeros((230,256,3),np.uint8)
+        f=f>>2; t,b=f[:192],f[192:]; last=st[0]; st=classify(t,b,st[3],st[4]); o=np.zeros((230,256,3),np.uint8)
         o[:192]=x8(b if last==3 else t)
         if last==2: o[144:]=x565(b[MOV])
         elif st[0]==1 and last!=3:

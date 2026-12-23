@@ -38,7 +38,7 @@ module nds_combine (
     // the battle's message box on the top screen: its red line, over whatever is behind it {37, 19, 18}
     wire [6:0] rg = {1'b0, r} - {1'b0, g}, gb = {1'b0, g} - {1'b0, b} + 7'd2;
     wire mline  = !rg[6] && rg >= 7'd12 && gb < 7'd5;
-    reg s_red = 0, s_lt = 0, s_dk = 0, s_w = 0, s_md = 0, s_ml = 0, s_d0 = 0, s_d1 = 0, s_b0 = 0, s_b1 = 0, s_mb = 0;
+    reg s_red = 0, s_lt = 0, s_dk = 0, s_w = 0, s_md = 0, s_ml = 0, s_d0 = 0, s_d1 = 0, s_b0 = 0, s_b1 = 0, s_mb = 0, s_end = 0;
     reg [3:0] c = 0;                        // magenta seen in each button's window this frame
     always @(posedge clk) if (px_valid) begin
         if (bot_px)
@@ -53,7 +53,7 @@ module nds_combine (
                 {8'd150, 8'd128}: s_b1 <= black;
                 default: ;
             endcase
-        else if ({px_line, px_x} == {8'd188, 8'd128}) s_mb <= mline;
+        else if ({px_line, px_x} == {8'd188, 8'd128}) begin s_mb <= mline; s_end <= black || white; end
     end
     always @(posedge clk)
         if (reset || frame_end) c <= 0;
@@ -66,15 +66,21 @@ module nds_combine (
     reg [6:0] hold = 0;                     // frames after the commands or moves in which a page may open
     wire is_cmd = s_red && s_lt && s_dk;
     wire is_mov = s_w && s_md && s_ml;
-    wire is_page = hold != 0 && s_mb && !is_cmd && !is_mov && !(s_d0 && s_d1) && !(s_b0 && s_b1);
+    // a page is one when it has looked so for 16 frames: a battle's fade does for a few. The message box's line black or
+    // white: the battle is over, and nothing after it is a page
+    reg [3:0] pc = 0;
+    wire pg = hold != 0 && !s_end && s_mb && !is_cmd && !is_mov && !(s_d0 && s_d1) && !(s_b0 && s_b1);
+    wire is_page = pg && pc == 4'd15;
     assign cmd = mode == 2'd1;
     always @(posedge clk)
-        if (reset || !en) begin mode <= 0; hold <= 0; sel <= 0; cur <= 0; end
+        if (reset || !en) begin mode <= 0; hold <= 0; pc <= 0; sel <= 0; cur <= 0; end
         else if (frame_end) begin
             mode <= is_cmd ? 2'd1 : is_mov ? 2'd2 : is_page ? 2'd3 : 2'd0;
             sel <= is_cmd && c != 0;
             cur <= c[3] ? 2'd3 : c[2] ? 2'd2 : c[1] ? 2'd1 : 2'd0;
+            pc <= !pg ? 4'd0 : pc != 4'd15 ? pc + 1'b1 : pc;
             if (is_cmd || is_mov || is_page) hold <= 7'd120;
+            else if (s_end) hold <= 0;
             else if (hold != 0) hold <= hold - 1'b1;
         end
 endmodule
