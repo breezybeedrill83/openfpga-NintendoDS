@@ -30,11 +30,11 @@ module nds_combine (
     wire [6:0] rg = {1'b0, r} - {1'b0, g} + 7'd2, rb = {1'b0, r} - {1'b0, b} + 7'd2;
     wire grey   = r >= 6'd23 && r < 6'd50 && rg < 7'd5 && rb < 7'd5;
     reg s_red = 0, s_r2 = 0, s_b0 = 0, s_b1 = 0, s_b2 = 0, s_sel = 0, s_g0 = 0, s_g1 = 0, s_w = 0, s_ob = 0, s_y = 0, s_n = 0, s_gap = 0,
-        s_c0 = 0, s_c1 = 0, s_mark = 0, s_green = 0, s_q0 = 0, s_q1 = 0, s_ball = 0, s_k0 = 0, s_k1 = 0;
-    // A battle's Bag and party dim the message box to one grey and keep it; the battle's end fades it through the same
-    // greys, a new one every other frame, to black (pokeplatinum battle_display.c). So: grey, unchanged for 8 frames.
+        s_c0 = 0, s_c1 = 0, s_mark = 0, s_green = 0, s_q0 = 0, s_q1 = 0, s_ball = 0, s_k = 0;
+    // A battle's Bag and party dim the message box to 9/16, {35, 35, 35}, and keep it; the battle's end fades it to black
+    // in 16 steps of two frames, three of them in 32-47 (pokeplatinum battle_display.c). So: this grey for 8 frames.
+    wire mid  = grey && r[5:4] == 2'd2;
     wire dark = r < 6'd4 && g < 6'd4 && b < 6'd4;
-    reg [4:0] gv = 0, gl = 0;               // the grey, this frame's and the last one's
     reg [2:0] gc = 0;
     // Outside battles, HeartGold and SoulSilver: their menu is on the touch screen, at rest {6, 50, 28} at its left; while it
     // is in use a curtain {56, 58, 58} covers the top screen's foot. A message that waits for the touch screen has a mark
@@ -66,8 +66,8 @@ module nds_combine (
         endcase
         else case ({px_line, px_x})
             {8'd175, 8'd220}: s_mark <= pink;
-            {8'd184, 8'd120}: begin s_g0 <= grey; s_c0 <= curtain; s_k0 <= dark; end
-            {8'd184, 8'd200}: begin s_g1 <= grey; s_w <= white; s_c1 <= curtain; s_k1 <= dark; gv <= r[5:1]; end
+            {8'd184, 8'd120}: begin s_g0 <= mid; s_c0 <= curtain; end
+            {8'd184, 8'd200}: begin s_g1 <= mid; s_w <= white; s_c1 <= curtain; s_k <= dark; end
             default: ;
         endcase
     end
@@ -77,8 +77,8 @@ module nds_combine (
     wire battle = is_ask || is_fight || is_four;
     wire is_yn = !battle && hold == 0 && (s_mark || mk > 5'd1) && s_q0 && s_q1;
     wire is_look = s_green ? s_c0 && s_c1 : look;
-    wire over = s_k0 && s_k1;               // the battle is over, or not yet there: no page of it
-    wire still = s_g0 && s_g1 && gv == gl;
+    wire over = s_k;                        // the battle is over, or not yet there: no page of it
+    wire still = s_g0 && s_g1;
     wire is_bag = hold != 0 && !s_green && !over && ((still && gc == 3'd7) || (mode == 2'd3 && !s_w));     // a battle's Bag or party
     wire is_mk2 = mk != 0 && (mk2 || (s_mark && !mk[4] && hold == 0));
     wire is_page = is_look || is_bag || (is_mk2 && !s_green);
@@ -90,7 +90,7 @@ module nds_combine (
             sel <= is_ask ? s_y || s_n : is_fight && s_b1 && s_sel; sel_no <= s_n;
             lone <= is_fight && !s_b1 ? {lone[0], 1'b1} : 2'd0; ball <= s_ball;
             mode <= is_ask || (is_fight && (s_b1 || lone[1])) || is_yn ? 2'd1 : is_mov ? 2'd2 : is_four || is_page ? 2'd3 : 2'd0;
-            look <= is_look; gl <= gv; gc <= !still ? 3'd0 : gc != 3'd7 ? gc + 1'b1 : gc;
+            look <= is_look; gc <= !still ? 3'd0 : gc != 3'd7 ? gc + 1'b1 : gc;
             if (s_mark) mk <= 5'd17; else if (mk != 0) mk <= mk - 1'b1;
             mk2 <= is_mk2 && !battle && !is_yn && !is_look && !is_bag;
             if (battle || is_bag) hold <= 7'd120;
