@@ -37,8 +37,6 @@ module nds_video #(parameter [23:0] BUF_W = 24'h38_0000) (
     input wire vid_t,                       // toggles on every clk_vid edge (the output phase)
     input wire gen5,                        // the game is Black, White, Black 2 or White 2 (its layout), else a gen 4 one
     input wire flip,                        // the other screen: the bottom one, or the top one when a page is up
-    input wire [2:0] msg,                   // the GBA slot message (nds_msg_rom), under the picture for some seconds:
-    input wire msg_go,                      // one clock: show it (it shows by itself when it changes)
     output wire page,                       // a page is up (nds_controls: what SELECT + L or R then turns)
     input wire touch, pen,
     input wire [7:0] cur_x, cur_y,
@@ -84,16 +82,6 @@ module nds_video #(parameter [23:0] BUF_W = 24'h38_0000) (
         if (reset) begin hc <= 0; dl <= 0; end
     end
     assign frame_pulse = line_start && vcount == 0;
-
-    // ---------------- the GBA slot message ----------------
-    // 128 x 8 pixels on black in the middle of the strip's rows 16-23, 255 frames long
-    reg [7:0] msg_t = 0;
-    reg [2:0] msg_q = 0;
-    always @(posedge clk) begin
-        msg_q <= msg;
-        if (msg_go || msg_q != msg) msg_t <= 8'hFF;
-        else if (frame_pulse && msg_t != 0) msg_t <= msg_t - 1'b1;
-    end
 
     // ---------------- pixels in ----------------
     // px_eng: 0 engine A, 1 engine B (nds_disp). POWCNT1 bit 15 puts engine A
@@ -288,12 +276,7 @@ module nds_video #(parameter [23:0] BUF_W = 24'h38_0000) (
     wire hl = !cb_moves_o && cb_sel && (cb_ask
         ? (k >= 8'd19) == cb_no && (buf_x < 9'd2 || buf_x > 9'd253 || k < 8'd2 || k == 8'd18 || k == 8'd19 || k == 8'd20 || k == 8'd37)
         : !t_d[8] && !t_e[8] && (t_d < 9'd2 || t_e < 9'd2 || k < 8'd2 || k > 8'd35));
-    wire [7:0] msg_px;
-    reg msg1 = 0;
-    reg [2:0] msg_x = 0;
-    nds_msg_rom msgs (.clk(clk), .a({msg_q, k[2:0], buf_x[7], buf_x[5:3]}), .q(msg_px));
     always @(posedge clk) begin
-        msg1 <= buf_de && msg_t != 0 && k[7:3] == 5'd2 && (buf_x[7] ^ buf_x[6]); msg_x <= ~buf_x[2:0];
         hl1 <= hl;
         ring_q <= ring[{k[0], buf_x[7:1]}];
         live_q <= live[{m[1:0], live_x[7:0]}];
@@ -302,8 +285,7 @@ module nds_video #(parameter [23:0] BUF_W = 24'h38_0000) (
         if (ph) begin
             de <= de1; hs <= hs1; vs <= vs1;
             if (de1) begin
-                if (msg1) rgb <= {24{msg_px[msg_x]}};
-                else if (lead1) rgb <= 24'h0;
+                if (lead1) rgb <= 24'h0;
                 else if (buf1 && hl1) rgb <= 24'hFFFFFF;
                 else if (buf1) begin
                     reg [15:0] c;

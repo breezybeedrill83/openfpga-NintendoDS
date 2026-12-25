@@ -104,9 +104,17 @@ HIDDEN = {28}      # the hardware has them, the menu doesn't (the lid: save stat
 CHECKS = {28, 29, 33} # APF 'check' variables (ids): Fill Single Screen, Touch: Mark Points, Close Lid, Skip Firmware, Enable Cheats (Screen Gap joined Screen Mode, 2026-12-15)
 
 
+# after this setting (id) a line that only shows: the menu reads it back from the core every frame (no 'writeonly'), and it cannot be chosen.
+# core_top_ds answers with 1 when the DS finds something in its GBA slot (the cartridge, or the .gba that is loaded)
+STATUS = {30: {'name': 'Slot 2 Status', 'id': 35, 'type': 'list', 'enabled': False, 'address': '0x50000060', 'defaultval': 0,
+               'options': [{'value': 0, 'name': 'Cartridge Not Inserted'}, {'value': 1, 'name': 'Cartridge Inserted'}]}}
+
+
 def interact_variables():
     out = []
     for name, vid, addr, _, _, default, options in SETTINGS:
+        if out and out[-1]['id'] in STATUS:
+            out.append(STATUS[out[-1]['id']])
         if vid in HIDDEN:
             continue
         if vid in ACTIONS:

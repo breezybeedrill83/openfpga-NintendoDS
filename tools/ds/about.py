@@ -8,7 +8,6 @@ Put your own bios9.bin, bios7.bin, firmware.bin and .nds games in Assets/nds/com
 
 SELECT + L or R: show the other screen
 SELECT + A, B, X or Y: touch mode (D-Pad moves, A touches)
-SELECT + L + R: show what is in the GBA slot
 
 Supports save states and sleep.
 Cheats: use the Cheat Manager core

@@ -98,7 +98,6 @@ module nds_controls #(
                                             // 2 normal, 3 fast
     input wire [1:0] rotation,              // Screen Mode Rotate CW/CCW: 0 off, 1 left (CCW), 2 right (CW)
     input wire page,                        // the one screen shows a touch-screen page by itself (nds_video), any clock
-    output reg info_t = 0,                  // turns with SELECT + L + R: the GBA slot message (nds_video)
     input wire rl_req,                      // Reset Core: the firmware is asked for the GBA files again (read 5 bit 18, clk_bus)
     output reg rl_done_t = 0,               // turns when they are in (write 1 bit 14)
     output reg [1:0] gba_st = 0,            // write 1 [11:10]: 1 a .gba is loaded, 2 with its save
@@ -144,7 +143,6 @@ module nds_controls #(
     reg [1:0] sh = 0;                       // {R, L}
     always @(posedge clk) sh <= reset || !sh_held ? 2'd0 : sh | combos[1:0];
     wire act = sh_go && (sh[0] ^ sh[1]);    // (L and R together are no step)
-    always @(posedge clk) if (sh_go && sh == 2'b11) info_t <= !info_t;
     // the analog controller: its type, and the sticks sampled once a DS frame (they move at most once a millisecond,
     // so a sample caught mid-update is one frame's cursor step at worst; the D-pad's stick up to a frame later).
     // Only each axis's top five bits ({RY, RX, LY, LX}[7:3]) are kept, and for the left stick whether its low three

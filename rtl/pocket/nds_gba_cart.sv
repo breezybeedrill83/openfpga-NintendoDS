@@ -43,6 +43,7 @@ module nds_gba_cart #(
     input  logic        clk,
     input  logic        rst,
     input  logic        en,             // Core Setting "Insert Slot 2: Cartridge"
+    input  logic        chk,            // the header is read again every slow tick, between accesses: is the cartridge still there?
     input  logic        slow,           // the long waits' tick (core_top_ds: frame_pulse, the DS's frames)
     output logic        ok,             // a GBA cartridge with a valid header
     output logic        gb,             // a GB/GBC cartridge: left alone
@@ -82,6 +83,9 @@ module nds_gba_cart #(
     logic [4:0]  t;             // the phase's clocks
     logic [2:0]  f;             // C_PWR: slow ticks left
     logic [2:0]  n;             // halfwords left in the burst (the header: 1)
+    logic        vf;            // chk's header read
+    logic        gone;          // it failed: ok is off; what the DS had asked for is still answered, until the next slow tick
+    logic        due;           // a slow tick since the last chk
     logic        sig;           // byte 0xB2 was 0x96
     logic        hw;            // the word's high halfword
     wire         tz = t == 5'd0;
@@ -104,11 +108,13 @@ module nds_gba_cart #(
     assign p30_oe = st != C_OFF && st != C_DEAD;
 `endif
     assign r_ack  = st == C_IDLE && r_req && !x_req;
+    wire         rom_rd = (ok || gone) && !vf;
 
     always_ff @(posedge clk) begin
         r_rvalid <= 1'b0; x_ack <= 1'b0;
         if (!tz) t <= t - 5'd1;
         if (slow && f != 3'd0) f <= f - 3'd1;
+        if (slow) due <= 1'b1;
         unique case (st)
             C_OFF: if (en) begin st <= C_PWR; f <= 3'(F_PWR); end
             C_PWR: if (f == 3'd0) begin                             // the GB check: AD = 0x0104, /RD low, bank1 read
@@ -133,6 +139,10 @@ module nds_gba_cart #(
                     end else if (r_req) begin
                        st <= C_CS; ad_o <= {r_addr[16:4], 3'd0}; ad_oe <= 1'b1; a_o <= r_addr[24:17]; a_oe <= 1'b1; t <= 5'(T_SU);   // halfword byte >> 1
                        n <= 3'd7; hw <= 1'b0;
+                    end else if (gone && due) begin st <= C_PWR; f <= 3'(F_RETRY); gone <= 1'b0; end
+                    else if (chk && ok && due) begin                // the header's halfword 0x59 again
+                       st <= C_CS; ad_o <= 16'h0059; ad_oe <= 1'b1; a_o <= 8'h00; a_oe <= 1'b1; t <= 5'(T_SU);
+                       n <= 3'd0; sig <= 1'b0; vf <= 1'b1; due <= 1'b0;
                     end
             // a ROM burst: /CS falls on the address, AD turns around, then /RD pulses
             C_CS:  if (tz) begin n_cs <= 1'b0; st <= C_AD; t <= 5'(T_LH - 1); end
@@ -142,7 +152,7 @@ module nds_gba_cart #(
                    end
             C_RD:  if (tz) begin
                        n_rd <= 1'b1; st <= C_HI; t <= 5'(T_HI - 1);
-                       if (ok) begin                          // the ROM read: two halfwords a word (the high one is ad_q
+                       if (rom_rd) begin                      // the ROM read: two halfwords a word (the high one is ad_q
                            if (!hw) lo <= ad_i;               // in the clock r_rvalid shows it)
                            hw <= !hw;
                            r_rvalid <= hw;
@@ -159,7 +169,9 @@ module nds_gba_cart #(
                        if (n != 3'd0) begin n <= n - 3'd1; n_rd <= 1'b0; st <= C_RD; t <= 5'(T_RD - 1); end
                        else begin
                            n_cs <= 1'b1; a_oe <= 1'b0;
-                           if (ok) st <= C_IDLE;
+                           vf <= 1'b0;
+                           if (rom_rd) st <= C_IDLE;
+                           else if (vf && !sig) begin ok <= 1'b0; gone <= 1'b1; due <= 1'b0; st <= C_IDLE; end
                            else if (sig) begin ok <= 1'b1; st <= C_IDLE; end
 `ifdef GC_RETRY_MUT
                            else st <= C_DEAD;                                               // (mutant: one attempt)
@@ -205,6 +217,7 @@ module nds_gba_cart #(
             default: ;                                      // C_DEAD (a GB cartridge): until en drops
         endcase
         if (rst || !en) begin
+            vf <= 1'b0; gone <= 1'b0; due <= 1'b0;
             st <= C_OFF; ok <= 1'b0; gb <= 1'b0; t <= 5'd0; f <= 3'd0;
             ad_oe <= 1'b0; a_oe <= 1'b0; n_cs <= 1'b1; n_rd <= 1'b1; n_wr <= 1'b1; n_cs2 <= 1'b1;
         end

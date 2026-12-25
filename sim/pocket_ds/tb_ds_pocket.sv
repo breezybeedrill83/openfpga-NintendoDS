@@ -198,6 +198,7 @@ module tb_ds_pocket;
         $display("[%0t] APF %h slot %0d '%s': %0d", $time, c, id, nm, res);
         write_reg(32'hF800_1000, {16'h6F6B, 16'(res)});
     endtask
+    integer st_fr = -1; reg [31:0] st_v = 32'hFFFF_FFFF;
     integer gbalate = -1, gbalsz = 0, gbaagain = -1; initial void'($value$plusargs("gbaagain=%d", gbaagain));   // (+gbaagain=F: pressed once more)
     integer gck = 0, gsvspace = 40; initial void'($value$plusargs("gsvspace=%d", gsvspace));
     // +gsvtest: the flash's SDRAM (words 0x30000-0x37FFF) at the frame before the write: the file, or erased
@@ -623,6 +624,12 @@ module tb_ds_pocket;
             // (+ss_late: a Pocket that serves nothing while the wake's load is not answered)
             serving = 1; if (!(ss_wk && $test$plusargs("ss_late") && dut.sst_busy)) serve_target(); serving = 0;
             ss_step();
+            // Slot 2 Status, read as the menu does
+            if (v_frames != st_fr) begin
+                reg [31:0] v;
+                st_fr = v_frames; read_reg(32'h5000_0060, v);
+                if (v != st_v) begin st_v = v; $display("[%0t] Slot 2 Status reads %0d", $time, v); end
+            end
             if (gbalate >= 0 && v_frames >= gbalate) begin
                 gbalate = -1; gbasize = gbalsz;
                 write_reg(32'hF800_0020, 32'd13); write_reg(32'hF800_0024, gbasize); host_command(16'h008A);
@@ -710,8 +717,7 @@ module tb_ds_pocket;
     reg [8*256-1:0] shots;
     reg have_shots = 0;
     // the one-screen layout's generation, from the ROM's game code (nds_apf_host gen5)
-    always @(dut.rs_on) $display("[%0t] restart %b, message %0d, gba %b", $time, dut.rs_on, dut.msg, dut.gba_st);
-    always @(dut.msg) $display("[%0t] message %0d", $time, dut.msg);
+    always @(dut.rs_on) $display("[%0t] restart %b, gba %b", $time, dut.rs_on, dut.gba_st);
     always @(dut.gen5_s) $display("[%0t] gen5 = %b", $time, dut.gen5_s);
     initial have_shots = $value$plusargs("shots=%s", shots);
     task automatic write_ppm(input integer lines);

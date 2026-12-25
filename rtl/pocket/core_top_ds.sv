@@ -588,7 +588,7 @@ module core_top #(
         .dataslot_allcomplete(dataslot_allcomplete),
         .rtc_epoch_seconds(), .rtc_date_bcd(rtc_date74), .rtc_time_bcd(rtc_time74), .rtc_valid(rtc_valid74),
         .savestate_supported(1'b1), .savestate_addr(32'h6040_0000), .savestate_size({9'd0, ss_pages, 11'd0}), .savestate_maxloadsize(32'h0040_0000),
-        .osnotify_inmenu(), .osnotify_cart(cart_note74), .host_other(host_other),
+        .osnotify_inmenu(inmenu74), .osnotify_cart(cart_note74), .host_other(host_other),
         .savestate_start(ss_start), .savestate_start_ack(sst_ack), .savestate_start_busy(sst_busy), .savestate_start_ok(sst_ok), .savestate_start_err(sst_err),
         .savestate_load(ss_load), .savestate_load_ack(sst_ack), .savestate_load_busy(sst_busy), .savestate_load_ok(sst_ok), .savestate_load_err(sst_err),
         .target_dataslot_read(tgt_read), .target_dataslot_write(tgt_write),
@@ -990,26 +990,27 @@ module core_top #(
     // game's saves reach the SD card (sv_act, sv_busy), then SERV's firmware reads the GBA files again while the DS still runs
     // (rl_req; sw/scpu/cache.c reload), then the DS is reset
     wire [1:0] gba_st;                      // (clk_bus) nds_controls: 1 a .gba is loaded, 2 with its save
-    wire rl_done_t, info_t, rl_req_b;
+    wire rl_done_t, rl_req_b;
     reg rl_want = 1'b0, rl_req = 1'b0;
-    wire rb_s, rl_done_s, info_s;
-    reg rb_q = 1'b0, rl_done_q = 1'b0, info_q = 1'b0;
-    nds_sync #(.W(3)) x_rl (.clk(clk_sys), .d({rb_t74, rl_done_t, info_t}), .q({rb_s, rl_done_s, info_s}));
+    wire rb_s, rl_done_s;
+    reg rb_q = 1'b0, rl_done_q = 1'b0;
+    nds_sync #(.W(2)) x_rl (.clk(clk_sys), .d({rb_t74, rl_done_t}), .q({rb_s, rl_done_s}));
     nds_sync #(.W(1)) x_rlq (.clk(clk_bus), .d(rl_req), .q(rl_req_b));
     wire rl_done = rl_req && rl_done_s != rl_done_q;
     always @(posedge clk_sys) begin
-        rb_q <= rb_s; rl_done_q <= rl_done_s; info_q <= info_s;
+        rb_q <= rb_s; rl_done_q <= rl_done_s;
         if (rst_sys || rl_done) begin rl_want <= 1'b0; rl_req <= 1'b0; end
         else begin
             if (rb_s != rb_q) rl_want <= 1'b1;
             if (rl_want && !sv_act && !sv_busy_s && !ss_busy_sys && !rs_pend && !rs_on) rl_req <= 1'b1;
         end
     end
-    // the message about the GBA slot (nds_msg_rom)
-    wire [1:0] slot2 = set_b[SET_GBA_SLOT_BIT +: SET_GBA_SLOT_W];
-    reg [2:0] msg = 3'd0;
-    always @(posedge clk_sys)
-        msg <= rl_want ? 3'd6 : slot2 == 2'd1 ? (!gba_st[0] ? 3'd3 : gba_st[1] ? 3'd1 : 3'd2) : slot2 == 2'd2 ? (gc_ok ? 3'd4 : 3'd5) : 3'd0;
+    // Core Settings "Slot 2 Status": the menu reads it back every frame (0x50000060; tools/ds/settings.py): what the DS finds in its GBA slot
+    wire gba_on74;
+    nds_sync #(.W(1)) x_gbon (.clk(clk_74a), .d(gba_on), .q(gba_on74));
+    // the Pocket's menu is open: a cartridge is looked for again and again, so one that was pulled out is noticed
+    wire inmenu74, inmenu_s;
+    nds_sync #(.W(1)) x_menu (.clk(clk_sys), .d(inmenu74), .q(inmenu_s));
     // PWR_RESTART's steps (above, at the resets)
     always @(posedge clk_sys) begin
         if (PWR_RESTART != 0 && (pwr_off_sys || rl_done)) rs_pend <= 1'b1;
@@ -1032,7 +1033,7 @@ module core_top #(
                .gest({set_b[SET_Y_IN_TOUCH_MODE_BIT +: 4], set_b[SET_X_IN_TOUCH_MODE_BIT +: 4],
                set_b[SET_B_IN_TOUCH_MODE_BIT +: 4], set_b[SET_A_IN_TOUCH_MODE_BIT +: 4]}),
         .dpad(set_b[SET_DPAD_CURSOR_BIT +: SET_DPAD_CURSOR_W]), .rotation(2'd0),
-        .layout(layout_sel), .page(view_page), .info_t(info_t), .rl_req(rl_req_b), .rl_done_t(rl_done_t), .gba_st(gba_st), .touch(touch), .cursor(cursor), .pen(pen), .cur_x(cur_x), .cur_y(cur_y), .pen_x(pen_x), .pen_y(pen_y), .ds_keys(ds_keys),
+        .layout(layout_sel), .page(view_page), .rl_req(rl_req_b), .rl_done_t(rl_done_t), .gba_st(gba_st), .touch(touch), .cursor(cursor), .pen(pen), .cur_x(cur_x), .cur_y(cur_y), .pen_x(pen_x), .pen_y(pen_y), .ds_keys(ds_keys),
         .pen_take(pen_b), .io_we1(ctl_we1), .io_take(ctl_take), .io_sel(ctl_sel), .io_wd(k_wdata), .io_pend(ctl_pend),
         .io_r0(ctl_r0), .io_pen(ctl_pen));
     // APF order -> DS order (A B Sel Start Right Left Up Down R L X Y)
@@ -1268,7 +1269,7 @@ module core_top #(
     assign cr_rdata = GBA_CART != 0 && (gc_rvalid || gc_xack) ? gc_rdata : xc_rdata;
     assign gbx_ack = gc_xack;
     generate if (GBA_SLOT != 0 && GBA_CART != 0) begin : g_gcart
-        nds_gba_cart gcart (.clk(clk_sys), .rst(rst_sys), .en(gba_ext), .slow(frame_pulse), .ok(gc_ok), .gb(),
+        nds_gba_cart gcart (.clk(clk_sys), .rst(rst_sys), .en(gba_ext), .chk(inmenu_s), .slow(frame_pulse), .ok(gc_ok), .gb(),
             .r_req(cr_req && gc_r), .r_addr(cr_addr[24:4]), .r_ack(gc_rack), .r_rvalid(gc_rvalid),
             .x_req(gbx_req), .x_we(gbx_we), .x_addr(gbx_addr), .x_wd(gbx_wd), .x_ack(gc_xack), .rdata(gc_rdata),
             .ad_o(gc_ad_o), .ad_oe(gc_ad_oe), .ad_i({cart_tran_bank2, cart_tran_bank3}), .a_o(gc_a_o), .a_oe(gc_a_oe), .a_i(cart_tran_bank1),
@@ -1300,7 +1301,7 @@ module core_top #(
     wire gen5_s;                            // the game code, latched once before the DS starts
     nds_sync #(.W(1)) x_gen5 (.clk(clk_sys), .d(gen5_74), .q(gen5_s));
     assign s_skip = 1'b0;
-    nds_video video (.clk(clk_sys), .reset(rst_sys), .vid_t(vid_t), .gen5(gen5_s), .flip(layout_sel == 2'd2 || touch), .msg(msg), .msg_go(info_s != info_q || rst_ds), .page(view_page), .touch(cursor), .pen(pen),
+    nds_video video (.clk(clk_sys), .reset(rst_sys), .vid_t(vid_t), .gen5(gen5_s), .flip(layout_sel == 2'd2 || touch), .page(view_page), .touch(cursor), .pen(pen),
         // the drawn cursor is the pen's point: it follows a gesture and returns to the cursor after it
         // (docs/touch-gestures.md; pen_x/pen_y are cur_x/cur_y when no gesture runs)
         .cur_x(pen_x), .cur_y(pen_y),
@@ -1520,6 +1521,7 @@ module core_top #(
     always @* begin
         bridge_rd_data = 0;
         if (bridge_addr[31:24] == 8'hF8) bridge_rd_data = cmd_bridge_rd_data;
+        else if (GBA_SLOT != 0 && bridge_addr[31:24] == 8'h50) bridge_rd_data = {7'd0, gba_on74, 24'd0};     // Slot 2 Status, the one setting that is read (byte 0 is the low one)
         else if (log_window) bridge_rd_data = log_rd;
         else if (save_sel) bridge_rd_data = gd_on ? gd_w : save_rd;
     end
