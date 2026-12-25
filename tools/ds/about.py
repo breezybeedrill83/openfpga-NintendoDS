@@ -8,10 +8,11 @@ Put your own bios9.bin, bios7.bin, firmware.bin and .nds games in Assets/nds/com
 
 SELECT + L or R: show the other screen
 SELECT + A, B, X or Y: touch mode (D-Pad moves, A touches)
+SELECT + L + R: show what is in the GBA slot
 
 Supports save states and sleep.
 Cheats: use the Cheat Manager core
-GBA slot: Insert Slot 2 in Core Settings
+GBA slot: Insert Slot 2 in Core Settings. After Load GBA ROM, press Reset Core
 
 Guide, source and GPL-3.0 license:
 {repo}

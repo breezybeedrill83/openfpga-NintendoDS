@@ -319,6 +319,7 @@ module nds_top #(
     input  logic        mem_dirty,      // 1: memories power up random (the Pocket); 0: zero (the simulation models)
     input  logic [7:0]  save_info,      // the shell's save types for the boot program (docs/saves.md), static
     input  logic [20:0] sv_loaded,      // bytes of the loaded save file, static
+    input  logic        gba_clr,        // one clock: another file is in the slot (core_top_ds Reset Core), nothing of it to write back
     output logic        gba_dirty,      // the DS has written the GBA slot's flash since the reset (GBA_SLOT)
     output logic        sv_wr,          // one clock per word the cart writes to its save memory (the shell's save flush, NDS Plus)
     output logic [2:0]  save_type,      // BOOTCTL[6:4], the boot program's save type (static after boot)
@@ -1257,7 +1258,7 @@ module nds_top #(
     logic        k_cr_req, k_cr_ack, k_cr_rvalid;
     logic [31:4] k_cr_addr;
     assign sv_wr = sv_req && sv_we && sv_ack;       // (the card's writes and the GBA slot's)
-    always_ff @(posedge clk) gba_dirty <= (PWR || !rst) && (gba_dirty || GBA_SLOT != 0 && sv_wr && sv_gba);
+    always_ff @(posedge clk) gba_dirty <= (PWR || !rst) && !gba_clr && (gba_dirty || GBA_SLOT != 0 && sv_wr && sv_gba);
     // nds_vram's lowest-priority port: the cart's save memory (VRAM-port 0x100000+)
     // and the WiFi block's memory, one owner from grant to ack
     logic        wm_req, wm_we, wm_ack;

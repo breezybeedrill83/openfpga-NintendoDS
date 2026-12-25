@@ -957,15 +957,17 @@ module core_top #(
                 SET_X_IN_TOUCH_MODE_IDX: set_a[SET_X_IN_TOUCH_MODE_BIT +: SET_X_IN_TOUCH_MODE_W] <= set_v(SET_X_IN_TOUCH_MODE_W);
                 SET_Y_IN_TOUCH_MODE_IDX: set_a[SET_Y_IN_TOUCH_MODE_BIT +: SET_Y_IN_TOUCH_MODE_W] <= set_v(SET_Y_IN_TOUCH_MODE_W);
                 SET_SKIP_FIRMWARE_IDX: set_a[SET_SKIP_FIRMWARE_BIT +: SET_SKIP_FIRMWARE_W] <= set_v(SET_SKIP_FIRMWARE_W);
+                SET_RESET_CORE_IDX:    rb_t74 <= !rb_t74;               // (an action: any write is a press)
                 SET_ENABLE_CHEATS_IDX: if (CHEATS != 0) set_a[SET_ENABLE_CHEATS_BIT +: SET_ENABLE_CHEATS_W] <= set_v(SET_ENABLE_CHEATS_W);
                 default: ;
             endcase
+    reg rb_t74 = 1'b0;                      // Reset Core, pressed (the block above)
     wire [SET_BITS-1:0] set_b;
     // GBA_SLOT: a .gba in the slot (Core Setting GBA Slot: GBA ROM File, and one loaded). clk_bus, read on clk_sys (as lid)
     // GBA_CART: Cartridge (2), the slot filled once nds_gba_cart found a GBA cartridge (ms after the setting)
     wire gba_ext = GBA_SLOT != 0 && GBA_CART != 0 && set_b[SET_GBA_SLOT_BIT +: SET_GBA_SLOT_W] == 2'd2;
     wire gc_ok;
-    wire gba_on = GBA_SLOT != 0 && (gba_loaded_b && set_b[SET_GBA_SLOT_BIT +: SET_GBA_SLOT_W] == 2'd1 || gba_ext && gc_ok);
+    wire gba_on = GBA_SLOT != 0 && (gba_st[0] && set_b[SET_GBA_SLOT_BIT +: SET_GBA_SLOT_W] == 2'd1 || gba_ext && gc_ok);
     // SET_RAW (GL_CUT 16): the four buttons' touch settings, the D-pad cursor's and Mark Points' straight from set_a. They only mask
     // or steer a button that is held, and the firmware's settings word; they change from the Pocket's menu alone, which has the buttons
     localparam bit SET_RAW = (GL_CUT & 16) != 0;
@@ -984,9 +986,33 @@ module core_top #(
             nds_sync #(.W(1)) set_sync (.clk(clk_bus), .d(set_a[gset]), .q(set_b[gset]));
         end
     end endgenerate
+    // Core Setting "Reset Core": the DS starts again (as PWR_RESTART), with the .gba and the GBA save as they are now. First the
+    // game's saves reach the SD card (sv_act, sv_busy), then SERV's firmware reads the GBA files again while the DS still runs
+    // (rl_req; sw/scpu/cache.c reload), then the DS is reset
+    wire [1:0] gba_st;                      // (clk_bus) nds_controls: 1 a .gba is loaded, 2 with its save
+    wire rl_done_t, info_t, rl_req_b;
+    reg rl_want = 1'b0, rl_req = 1'b0;
+    wire rb_s, rl_done_s, info_s;
+    reg rb_q = 1'b0, rl_done_q = 1'b0, info_q = 1'b0;
+    nds_sync #(.W(3)) x_rl (.clk(clk_sys), .d({rb_t74, rl_done_t, info_t}), .q({rb_s, rl_done_s, info_s}));
+    nds_sync #(.W(1)) x_rlq (.clk(clk_bus), .d(rl_req), .q(rl_req_b));
+    wire rl_done = rl_req && rl_done_s != rl_done_q;
+    always @(posedge clk_sys) begin
+        rb_q <= rb_s; rl_done_q <= rl_done_s; info_q <= info_s;
+        if (rst_sys || rl_done) begin rl_want <= 1'b0; rl_req <= 1'b0; end
+        else begin
+            if (rb_s != rb_q) rl_want <= 1'b1;
+            if (rl_want && !sv_act && !sv_busy_s && !ss_busy_sys && !rs_pend && !rs_on) rl_req <= 1'b1;
+        end
+    end
+    // the message about the GBA slot (nds_msg_rom)
+    wire [1:0] slot2 = set_b[SET_GBA_SLOT_BIT +: SET_GBA_SLOT_W];
+    reg [2:0] msg = 3'd0;
+    always @(posedge clk_sys)
+        msg <= rl_want ? 3'd6 : slot2 == 2'd1 ? (!gba_st[0] ? 3'd3 : gba_st[1] ? 3'd1 : 3'd2) : slot2 == 2'd2 ? (gc_ok ? 3'd4 : 3'd5) : 3'd0;
     // PWR_RESTART's steps (above, at the resets)
     always @(posedge clk_sys) begin
-        if (PWR_RESTART != 0 && pwr_off_sys) rs_pend <= 1'b1;
+        if (PWR_RESTART != 0 && (pwr_off_sys || rl_done)) rs_pend <= 1'b1;
         else if (rs_on) rs_pend <= 1'b0;
 `ifndef RS_RTC_MUT                          // (mutant: the clock set back to the launch)
         if (rs_on) rs_warm <= 1'b1;
@@ -1006,7 +1032,7 @@ module core_top #(
                .gest({set_b[SET_Y_IN_TOUCH_MODE_BIT +: 4], set_b[SET_X_IN_TOUCH_MODE_BIT +: 4],
                set_b[SET_B_IN_TOUCH_MODE_BIT +: 4], set_b[SET_A_IN_TOUCH_MODE_BIT +: 4]}),
         .dpad(set_b[SET_DPAD_CURSOR_BIT +: SET_DPAD_CURSOR_W]), .rotation(2'd0),
-        .layout(layout_sel), .page(view_page), .touch(touch), .cursor(cursor), .pen(pen), .cur_x(cur_x), .cur_y(cur_y), .pen_x(pen_x), .pen_y(pen_y), .ds_keys(ds_keys),
+        .layout(layout_sel), .page(view_page), .info_t(info_t), .rl_req(rl_req_b), .rl_done_t(rl_done_t), .gba_st(gba_st), .touch(touch), .cursor(cursor), .pen(pen), .cur_x(cur_x), .cur_y(cur_y), .pen_x(pen_x), .pen_y(pen_y), .ds_keys(ds_keys),
         .pen_take(pen_b), .io_we1(ctl_we1), .io_take(ctl_take), .io_sel(ctl_sel), .io_wd(k_wdata), .io_pend(ctl_pend),
         .io_r0(ctl_r0), .io_pen(ctl_pen));
     // APF order -> DS order (A B Sel Start Right Left Up Down R L X Y)
@@ -1109,7 +1135,7 @@ module core_top #(
         .cw_valid(cw_valid), .cw_cap(cw_cap), .cw_addr(cw_addr), .cw_data(cw_data), .cw_he(cw_he), .cw_ack(cw_ack), .rg_wlast(ds_rg_wlast), .rg_wreq(ds_rg_wreq), .rg_waddr(ds_rg_waddr), .rg_wdata(ds_rg_wdata), .rg_wack(rg_wack),
         .gba_on(gba_on), .gba_ext(gba_ext), .gbx_req(gbx_req), .gbx_we(gbx_we), .gbx_addr(gbx_addr), .gbx_wd(gbx_wd), .gbx_ack(gbx_ack), .rg_rreq(ds_rg_rreq), .rg_raddr(ds_rg_raddr), .rg_rack(rg_rack), .rg_rvalid(rg_rvalid), .rg_rdata(rg_rdata), .rg_wdrained(bw_empty), .rg_wfill(9'(bw_fill_x)), .rg_wpcnt(9'(bw_pcnt_x)), .rom_size(rom_size_b), .fw_half(fw_half_b), .mem_dirty(MEM_DIRTY != 0),
         .wx_req(), .wx_we(), .wx_be(), .wx_addr(), .wx_wdata(), .wx_ack(1'b0), .wx_rdata(32'd0), .wx_irq(1'b0), .wx_power(), .wx_rtl_ack(), .wx_rtl_rdata(), .wx_rtl_irq(),
-        .save_info(save_info), .sv_loaded(save_loaded), .save_type(save_type_sys), .sv_wr(sv_wr_sys), .gba_dirty(gba_dirty_sys),
+        .save_info(save_info), .sv_loaded(save_loaded), .save_type(save_type_sys), .sv_wr(sv_wr_sys), .gba_dirty(gba_dirty_sys), .gba_clr(rl_done),
         .aud_valid(), .aud_pre(aud_pre), .aud_l(aud_l), .aud_r(aud_r), .snd_late(snd_late), .snd_wait_max(snd_wait_max),
         .clk_74a(clk_74a), .ss_start(ss_start), .ss_load(ss_load), .ss_rn(reset_n), .ss_other(host_other), .ss_tsv(tgt_sv), .ss_tack(tgt_ack), .ss_fls(sv_start), .ss_prq(rq), .ss_gone(ss_gone), .ss_svw(ss_svw), .ss_blk(ss_blk), .ss_rerun(sv_rerun), .sst_ack(sst_ack), .sst_busy(sst_busy), .sst_ok(sst_ok), .sst_err(sst_err),
         .ss_run(ss_run), .ss_prog(ss_prog), .ss_took(ss_took), .ss_pages(ss_pages), .ss_page(ss_page), .lid(set_b[SET_CLOSE_LID_BIT]), .keys(keys), .pen(pen), .pen_x(pen_x), .pen_y(pen_y),
@@ -1274,7 +1300,7 @@ module core_top #(
     wire gen5_s;                            // the game code, latched once before the DS starts
     nds_sync #(.W(1)) x_gen5 (.clk(clk_sys), .d(gen5_74), .q(gen5_s));
     assign s_skip = 1'b0;
-    nds_video video (.clk(clk_sys), .reset(rst_sys), .vid_t(vid_t), .gen5(gen5_s), .flip(layout_sel == 2'd2 || touch), .page(view_page), .touch(cursor), .pen(pen),
+    nds_video video (.clk(clk_sys), .reset(rst_sys), .vid_t(vid_t), .gen5(gen5_s), .flip(layout_sel == 2'd2 || touch), .msg(msg), .msg_go(info_s != info_q || rst_ds), .page(view_page), .touch(cursor), .pen(pen),
         // the drawn cursor is the pen's point: it follows a gesture and returns to the cursor after it
         // (docs/touch-gestures.md; pen_x/pen_y are cur_x/cur_y when no gesture runs)
         .cur_x(pen_x), .cur_y(pen_y),

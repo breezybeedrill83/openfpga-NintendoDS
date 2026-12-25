@@ -30,7 +30,7 @@ RTL = ['arm/arm_pkg.sv', 'arm/arm_regfile.sv', 'arm/arm_mul.sv', 'arm/arm_thumb.
        'ds/nds_cart.sv', 'ds/nds_gbaslot.sv', 'ds/nds_spi.sv', 'ds/nds_rtc.sv', 'ds/nds_rtc_fw.sv', 'ds/nds_wifi.sv', 'ds/nds_wifi_mc.sv', 'ds/nds_top.sv',
        'pocket/nds_sig.sv', 'pocket/nds_cdc.sv', 'pocket/nds_sdram_mc.sv', 'pocket/nds_sdram_bus.sv', 'pocket/nds_apf_host.sv', 'pocket/nds_fetch_hold.sv', 'pocket/nds_save_read.sv', 'pocket/nds_ss.sv',
        'pocket/nds_cart_cache.sv', 'pocket/nds_cart_scpu.sv', 'pocket/nds_gba_cart.sv', 'pocket/nds_bport_share.sv', 'pocket/nds_diag.sv', 'pocket/nds_diag_lat.sv', 'pocket/nds_diag_xmem.sv', 'pocket/nds_bus_tests.sv', 'pocket/nds_log.sv', 'pocket/psx_pocket_pad_combo.sv',
-       'pocket/nds_controls.sv', 'pocket/nds_x2b.sv', 'pocket/nds_psram.sv', 'pocket/nds_psb.sv', 'pocket/nds_combine.sv', 'pocket/nds_combine_map.sv', 'pocket/nds_video.sv', 'pocket/nds_audio_interp.sv', 'pocket/nds_sram.sv', 'pocket/core_top_ds.sv',
+       'pocket/nds_controls.sv', 'pocket/nds_x2b.sv', 'pocket/nds_psram.sv', 'pocket/nds_psb.sv', 'pocket/nds_combine.sv', 'pocket/nds_combine_map.sv', 'pocket/nds_msg_rom.sv', 'pocket/nds_video.sv', 'pocket/nds_audio_interp.sv', 'pocket/nds_sram.sv', 'pocket/core_top_ds.sv',
        'mem/psx_sdram_ctrl.sv', 'mem/psx_psram_pair.sv', 'mem/psx_pq_psram.sv',
        'apf/nds_dt_sdp.sv', 'apf/core_bridge_cmd_lean.v', 'apf/common.v', 'apf/sound_i2s.sv'] + \
     ['serv/' + f + '.v' for f in ('serv_aligner serv_alu serv_bufreg2 serv_bufreg serv_compdec serv_csr serv_ctrl serv_debug '

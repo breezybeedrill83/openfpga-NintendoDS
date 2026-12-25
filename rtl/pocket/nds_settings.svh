@@ -2,6 +2,7 @@
 // Core Settings: bridge word index (address[7:2] of 0x500000xx), packet bit, width.
 localparam integer SET_BITS = 36;
 localparam integer SET_GBA_SLOT_IDX = 20, SET_GBA_SLOT_BIT = 10, SET_GBA_SLOT_W = 2;   // "Insert Slot 2"
+localparam integer SET_RESET_CORE_IDX = 23, SET_RESET_CORE_BIT = 13, SET_RESET_CORE_W = 1;   // "Reset Core"
 localparam integer SET_SKIP_FIRMWARE_IDX = 19, SET_SKIP_FIRMWARE_BIT = 9, SET_SKIP_FIRMWARE_W = 1;   // "Skip Firmware"
 localparam integer SET_ENABLE_CHEATS_IDX = 22, SET_ENABLE_CHEATS_BIT = 12, SET_ENABLE_CHEATS_W = 1;   // "Enable Cheats"
 localparam integer SET_SELECT_LR_IDX = 5, SET_SELECT_LR_BIT = 18, SET_SELECT_LR_W = 2;   // "Screen Toggle"

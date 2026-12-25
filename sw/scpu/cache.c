@@ -345,32 +345,36 @@ static u32 fetch_one(u32 b)
 #define X_GET  0x30000u
 #define X_OPEN 0x34000u
 #define X_READ 0x38000u
+static u32 xs;                  /* the slot the answers come into: 0 at the start, a spare one later (it holds nothing) */
+static u32 c_gs;                /* write 1's bits 11:10 (nds_controls gba_st): 1 a .gba is loaded, 2 with its save */
 static u32 xcmd(u32 b)
 {
-    lb = b; run_n = 1; run_slot[0] = 0;
+    lb = b; run_n = 1; run_slot[0] = xs;
     return ask(4096);
 }
 
 static void gba_save(void)
 {
-    volatile unsigned char *p = SD8(CACHE_W), *q = SD8(SAVE_W);
-    volatile u32 *buf = &SD(CACHE_W), *old = &SD(CACHE_W + 1024), *sav = &SD(SAVE_W), *f = &SD(GSV_W);
+    volatile u32 *buf = &SD(CACHE_W + (xs << 10)), *f = &SD(GSV_W);
+    volatile unsigned char *p = (volatile unsigned char *)buf, *q = SD8(NAME_W);
     u32 n = 0, bad = 1;
-    for (u32 i = 0; i < 64; i++) buf[i] = 0;
-    if (xcmd(X_GET) || p[0] != '/') return;         /* no .gba */
-    while (n < 255 && p[n]) n++;
-    if (n > 12 && p[7] == '/' && p[n - 4] == '.') {
-        for (u32 i = 0; i < 66; i++) { old[i] = sav[i]; sav[i] = 0; }
-        for (u32 i = 0; i < 7; i++) q[i] = "/Saves/"[i];
-        for (u32 i = 8; i < n - 3; i++) q[i - 1] = p[i];
-        q[n - 4] = 's'; q[n - 3] = 'a'; q[n - 2] = 'v';
-        bad = xcmd(X_OPEN);
-        for (u32 i = 0; i < 66; i++) sav[i] = old[i];
-    }
-    for (u32 b = 0; b < 32 && !bad; b++) {
-        bad = xcmd(X_READ + b);
-        for (u32 i = 0; i < 1024; i += 4) { f[i] = buf[i]; f[i + 1] = buf[i + 1]; f[i + 2] = buf[i + 2]; f[i + 3] = buf[i + 3]; }
-        f += 1024;
+    c_gs = 0;
+    for (u32 i = 0; i < 66; i++) buf[i] = SD(NAME_W + i) = 0;
+    if (!xcmd(X_GET) && p[0] == '/') {
+        c_gs = 1;
+        while (n < 255 && p[n]) n++;
+        if (n > 12 && p[7] == '/' && p[n - 4] == '.') {
+            for (u32 i = 0; i < 7; i++) q[i] = "/Saves/"[i];
+            for (u32 i = 8; i < n - 3; i++) q[i - 1] = p[i];
+            q[n - 4] = 's'; q[n - 3] = 'a'; q[n - 2] = 'v';
+            bad = xcmd(X_OPEN);                     /* (given from NAME_W, nds_apf_host sv_nm: the DS game's save is never touched) */
+        }
+        for (u32 b = 0; b < 32 && !bad; b++) {
+            bad = xcmd(X_READ + b);
+            for (u32 i = 0; i < 1024; i += 4) { f[i] = buf[i]; f[i + 1] = buf[i + 1]; f[i + 2] = buf[i + 2]; f[i + 3] = buf[i + 3]; }
+            f += 1024;
+        }
+        if (!bad) c_gs = 3;
     }
     if (bad) for (u32 i = 0; i < 0x8000; i++) SD(GSV_W + i) = NONE;
 }
@@ -457,35 +461,10 @@ static __attribute__((noinline, minsize)) void fill(void)
  * the left stick's D-pad, the cursor and its idle count, the gestures, the touch points and their setup. It runs in
  * steps (c_ph) between the cache's work: the main loop runs a step only while no miss, held client or new-block event
  * waits, and the waits for a command's marker or the host run them too, so a miss waits for one step at most */
-static u32 c_ph, c_r, c_set, c_jp, c_x, c_y, c_idle, c_tq, c_fbq, c_act, c_kind, c_btn, c_step, c_w1, c_tog;
-/* Touch points (Core Setting "Touch: Mark Points", an action; docs/touch-gestures.md): where a button's Touch or
- * gesture starts; a button without one starts at the cursor. The action starts setup: it asks in turn for every button
- * that does something in touch mode (c_walk: those still to come), the cursor in that button's colour. The button
- * places its point at the cursor, START leaves it without one, and a button not asked for yet keeps the point it had.
- * The points are data slot 9 (core_top_ds PTS): the Pocket loads them from the SD card at launch and writes them back
- * on quit */
-#define PTS_W    0xE0000u
-#define PTS_ID   0x31505444u  /* "DTP1" */
-#define PT_NONE  0xFFFFu      /* (y 255: no point) */
-static u32 c_pt[4], c_run, c_walk, c_start, c_age, c_end;  /* (c_run 4: setup's picture is on screen, its buffer free) */
+static u32 c_ph, c_r, c_set, c_jp, c_x, c_y, c_idle, c_tq, c_fbq, c_act, c_kind, c_btn, c_step, c_w1, c_rl;     /* (c_rl: the files are in again, write 1 says so) */
+/* (no Touch: Mark Points here, core_top_ds PTS 0: its picture needs GuardianSoul's nds_video) */
 #define K_TOUCH  1            /* the menu's codes: 0 None, 1 Touch, 2 Circle, 3 Big Circle, 4-7 Swipe Up Left Down Right, 8 Rub */
 #define K_RUB    8
-#define W_START  (1u << 14)
-#define W_STOP   (1u << 15)
-#define W_CARD   (1u << 13)
-static void pt_load(void)
-{
-    u32 a = SD(PTS_W + 1), b = SD(PTS_W + 2), ok = SD(PTS_W) == PTS_ID && SD(PTS_W + 3) == (PTS_ID ^ a ^ b);
-    if (!ok) a = b = 0xFFFFFFFFu;
-    c_pt[0] = a & 0xFFFFu; c_pt[1] = a >> 16; c_pt[2] = b & 0xFFFFu; c_pt[3] = b >> 16;
-}
-static void pt_save(void)
-{
-    u32 a = c_pt[0] | c_pt[1] << 16, b = c_pt[2] | c_pt[3] << 16;
-    SD(PTS_W) = PTS_ID; SD(PTS_W + 1) = a; SD(PTS_W + 2) = b; SD(PTS_W + 3) = PTS_ID ^ a ^ b;
-}
-/* the lowest button of a mask (not 0) */
-static u32 c_low(u32 m) { u32 b = 0; while (!(m & 1)) { m >>= 1; b++; } return b; }
 /* a gesture point's offset, a sixteenth of a turn apart: Circle 2 round(12 sin), Big Circle round(48 sin) */
 static const signed char c_sin[32] = { 0, 10, 16, 22, 24, 22, 16, 10, 0, -10, -16, -22, -24, -22, -16, -10,
                                        0, 18, 34, 44, 48, 44, 34, 18, 0, -18, -34, -44, -48, -44, -34, -18 };
@@ -502,90 +481,15 @@ static u32 c_add(u32 c, int d, int hi)
     int v = (int)c + d;
     return v < 0 ? 0 : v > hi ? (u32)hi : (u32)v;
 }
-/* setup's picture: nds_video lays it over the whole screen (256 x 192 in RGB565 at MARK_W, the bottom screen's buffer,
- * free while setup shows that screen live), clear where green's low bit is 0. In it: the help card, a line of text in
- * the middle of the edge away from the cursor ("A: Mark   START: Skip", the letter in its button's colour), and every
- * point marked so far, its button's letter on a black square. A step clears 32 words or draws one column (9 rows: 7 of
- * the font and a margin), so a miss never waits long */
-#define MARK_W   0x380000u
-#define MARK_N   (192u * 128u)
-#define M_BLACK  0x0020u
-static u32 c_card, c_bot;               /* the button on the card (4: no card), its edge (1: bottom) */
-static u32 c_mw, c_me, c_mc, c_on;      /* the words to clear, then the column to draw (M_DONE: all done); it may show */
-#define M_CARD   128u                   /* columns: the card's, then nine a point */
-#define M_DONE   (M_CARD + 36u)
-static const unsigned char font[][5] = {   /* 5 x 7, a byte a column, bit 0 the top */
-    { 0x7E, 0x11, 0x11, 0x11, 0x7E }, { 0x7F, 0x49, 0x49, 0x49, 0x36 }, { 0x63, 0x14, 0x08, 0x14, 0x63 }, { 0x07, 0x08, 0x70, 0x08, 0x07 }, /* A B X Y */
-    { 0, 0, 0, 0, 0 }, { 0, 0x36, 0x36, 0, 0 }, { 0x46, 0x49, 0x49, 0x49, 0x31 }, { 0x01, 0x01, 0x7F, 0x01, 0x01 },   /* 4: space : S T */
-    { 0x7F, 0x09, 0x19, 0x29, 0x46 }, { 0x7F, 0x02, 0x0C, 0x02, 0x7F }, { 0x20, 0x54, 0x54, 0x54, 0x78 }, { 0x7C, 0x08, 0x04, 0x04, 0x08 }, /* 8: R M a r */
-    { 0x7F, 0x10, 0x28, 0x44, 0 }, { 0, 0x44, 0x7D, 0x40, 0 }, { 0x7C, 0x14, 0x14, 0x14, 0x08 } };                    /* 12: k i p */
-static const unsigned char card_s[21] =
-    { 4, 5, 4, 9, 10, 11, 12, 4, 4, 4, 6, 7, 0, 8, 7, 5, 4, 6, 12, 13, 14 };                /* (the button:) Mark   START: Skip */
-static const u32 card_c[4] = { 0xF820u, 0xFFE0u, 0x053Fu, 0x07E0u };     /* A red, B yellow, X blue, Y green */
-static void mark_col(u32 x, u32 y, u32 bits, u32 col)
-{
-    volatile unsigned short *p = (volatile unsigned short *)&SD(MARK_W) + (y << 8) + x;
-    if (x < 256) for (u32 r = 0; r < 9; r++, p += 256, bits >>= 1) if (y + r < 192) *p = bits & 2 ? col : M_BLACK;
-}
-static void mark_step(void)
-{
-    static u32 ch, cc;                              /* the card's character or the point's button, and its column there */
-    u32 n = c_mc;
-    if (c_mw < c_me) {                              /* (unrolled: the loop's own instructions cost as much as a store) */
-        volatile u32 *p = &SD(MARK_W + c_mw), *e = p + 32;
-        do { p[0] = 0; p[1] = 0; p[2] = 0; p[3] = 0; p[4] = 0; p[5] = 0; p[6] = 0; p[7] = 0; p += 8; } while (p != e);
-        c_mw += 32; return;
-    }
-    if (n < M_CARD) {
-        u32 bits = 0, col = 0xFFFFu;
-        if (c_card == 4) { c_mc = M_CARD; ch = 0; cc = 0; return; }
-        if (n < 2) { ch = 0; cc = 0; }              /* (a margin of two; one is left on the right) */
-        else {
-            u32 g = card_s[ch];
-            if (!ch) { g = c_card; col = card_c[g]; }
-            if (cc < 5) bits = font[g][cc];
-            if (++cc == 6) { cc = 0; ch++; }
-        }
-        mark_col(64 + n, c_bot ? 183 : 0, bits << 1, col);
-        if (n == M_CARD - 1) { ch = 0; cc = 0; }
-    } else {
-        u32 b = ch, k = cc, p = c_pt[b];
-        if (++cc == 9) { cc = 0; ch++; }
-        if (p != PT_NONE)                           /* (setup starts without points: these are this one's) */
-            mark_col((p & 0xFFu) + k - 4, (p >> 8) - 4, k - 2 < 5 ? (u32)font[b][k - 2] << 1 : 0, card_c[b]);
-    }
-    if (++c_mc == M_DONE) c_on = 1;
-}
 #define RTC_OP(v) (IO(13) = (v))
 #define RTC_R()   (IO(5) >> 23)
 #include "rtc.h"
 static void ctl_step(void)
 {
-    static u32 ctl;                                 /* write 1's start / end of setup, for this frame */
     u32 r = c_r, ph = c_ph;
-    if (ph == 1) {                                  /* the frame's inputs; setup; the left stick; the cursor */
+    if (ph == 1) {                                  /* the frame's inputs; the left stick; the cursor */
         c_r = r = IO(4); c_set = IO(5);
-        u32 touch = r >> 8 & 1, tog = c_set >> 18 & 1;
-        ctl = 0;
-        /* Touch: Mark Points turned on starts setup, turned off forgets the points. The Pocket writes the saved setting
-         * at a launch, so the first half second's changes do nothing, nor in the first three seconds does On while
-         * there are points. While it is off the points aren't used: the file is every game's and every core's, the
-         * setting each core's own, so a launch can find points with the setting off */
-        if (c_age < 30) c_tog = tog;
-        if (c_age < 180) c_age++;
-        if (tog != c_tog) {
-            c_tog = tog; c_walk = 0; c_end = 0;     /* (off: a running setup has nothing left to ask and ends) */
-            if (!tog || c_age == 180 || SD(PTS_W) != PTS_ID) {
-                for (u32 b = 0; b < 4; b++) {
-                    c_pt[b] = PT_NONE;
-                    if (tog && c_set >> 4 * b & 15) c_walk |= 1u << b;
-                }
-                SD(PTS_W) = 0;
-                if (c_walk) { c_run = 1; c_card = 5; c_on = 0; c_mc = M_DONE; ctl = W_START; }
-            }
-        } else if (c_run && !(c_set >> 22 & 1)) c_run = 0;   /* cancelled by a SELECT combo: the points so far stay */
-        if (c_run && c_run < 4) c_run++;            /* (4: setup's picture is on screen, the card's buffer free) */
-
+        u32 touch = r >> 8 & 1;
         u32 w = 0;
         for (u32 sh = 16; sh >= 10; sh -= 6) {      /* LY, LX: 16 x value / 128 */
             u32 v = r >> sh & 63;                   /* pressed below 0x40 / above 0xC0, held below 0x58 / above 0xA8 */
@@ -594,7 +498,6 @@ static void ctl_step(void)
         c_w1 = w;
         u32 jp = c_jp, dpad = r & 15, rate = c_set >> 16 & 3;
         c_jp = r;                                   /* the cursor's rate: the frame before's sample */
-        if (c_run && !rate) rate = 2;               /* (D-Pad Cursor None is for play: setup needs the cursor) */
         int dx = c_rate(jp >> 22), dy = c_rate(jp >> 27);
         u32 use = r >> 9 & 1 && (dx | dy);
         if (touch) {
@@ -605,23 +508,12 @@ static void ctl_step(void)
         }
         if (use) { c_x = c_add(c_x, dx, 255); c_y = c_add(c_y, dy, 191); }
         /* shown for 180 frames after its last use (the pen, touch mode coming on and setup count) */
-        c_idle = use || c_run || (touch && !c_tq) || (IO(0) & S_CPEN) ? 180 : c_idle ? c_idle - 1 : 0;
+        c_idle = use || (touch && !c_tq) || (IO(0) & S_CPEN) ? 180 : c_idle ? c_idle - 1 : 0;
         c_tq = touch;
-        if (c_end) c_end--;
-    } else if (ph == 2) {                           /* the face buttons: setup's walk, or the gesture */
-        u32 touch = r >> 8 & 1, fb = r >> 4 & 15, hit = fb & ~c_fbq, start = c_set >> 19 & 1;
+    } else if (ph == 2) {                           /* the face buttons: the gesture */
+        u32 touch = r >> 8 & 1, fb = r >> 4 & 15, hit = fb & ~c_fbq;
         c_fbq = touch ? fb : 15;                    /* (a button held as touch mode starts draws nothing) */
-        if (c_run) {
-            c_act = 0;
-            if (c_walk) {
-                u32 b = c_low(c_walk), no = start & ~c_start;
-                if (hit >> b & 1 || no) {
-                    c_pt[b] = no ? PT_NONE : c_y << 8 | c_x; pt_save();
-                    c_walk &= c_walk - 1;
-                    c_end = 90;                     /* (after the last: the points alone) */
-                }
-            } else if (!fb && !start && !c_end) { c_run = 0; ctl = W_STOP; }     /* (once released: the last press stays out of the game) */
-        } else if (!touch) c_act = 0;
+        if (!touch) c_act = 0;
         else {
             u32 b, k = 0;
             for (b = 0; b < 4; b++) if (hit >> b & 1 && (k = c_set >> 4 * b & 15)) break;
@@ -639,19 +531,13 @@ static void ctl_step(void)
                 else if (c_step == (k == K_RUB ? 8 : k & 4 ? 7 : 16)) { c_step = 0; c_act = k >> 2 != 1 && held; }
             }
         }
-        c_start = start;
     } else if (ph == 5) {                           /* the DS's clock */
         rtc_step();
         ph = (u32)-1;
-    } else if (ph == 4) {                           /* setup's picture, a step at a time; the next frame comes first */
-        mark_step();
-        ph = IO(0) & S_CPEND || c_mc == M_DONE ? 4 : 3;
     } else {                                        /* the pen's point and the results */
-        u32 x = c_x, y = c_y, act = c_act && c_step != ~0u, col = 0, k = c_kind;
+        u32 x = c_x, y = c_y, act = c_act && c_step != ~0u, k = c_kind;
         if (act) {
-            u32 p = c_pt[c_btn];
             int dx = 0, dy = 0;
-            if (p != PT_NONE && c_tog) { x = p & 0xFFu; y = p >> 8; }
             if (k == K_RUB) {                       /* 2 px each way in 8 steps, x and y opposite: 0 1 2 1 0 -1 -2 -1 */
                 u32 a = c_step & 3;
                 dx = a == 3 ? 1 : (int)a;
@@ -661,21 +547,9 @@ static void ctl_step(void)
             else if (k != K_TOUCH) { const signed char *t = c_sin + (k & 1) * 16; dx = t[c_step]; dy = -t[(c_step + 4) & 15]; }
             x = c_add(x, dx, 255); y = c_add(y, dy, 191);
         }
-        /* setup: the cursor in the colour of the button asked for (2 + button, its SNES colour), white past the last.
-         * The picture is drawn again as the button or the card's edge changes: the first time all of it is cleared,
-         * then the card's old place, when it leaves that */
-        if (c_run) {
-            u32 b = c_walk ? c_low(c_walk) : 4, bot = c_y < 160;
-            col = c_walk ? 2 + b : 0;
-            if (c_run == 4 && c_mc == M_DONE && (b != c_card || bot != c_bot)) {
-                c_mw = c_card == 5 || !c_bot ? 0 : 183 * 128;
-                c_me = c_card == 5 ? MARK_N : b != 4 && bot == c_bot ? 0 : c_mw + 9 * 128;
-                c_card = b; c_bot = bot; c_mc = 0;
-            }
-            if (c_on) ctl |= W_CARD;
-        }
-        IO(1) = c_w1 | act << 8 | (c_idle != 0) << 9 | col << 10 | ctl | x << 16 | y << 24;
-        if (!c_run || c_mc == M_DONE) ph = 4;
+        IO(1) = c_w1 | act << 8 | (c_idle != 0) << 9 | c_gs << 10 | c_rl << 14 | x << 16 | y << 24;
+        if (c_rl) { c_rl = 0; c_set = 0; }
+        ph = 4;
     }
     c_ph = ph + 1;
 }
@@ -885,15 +759,34 @@ static __attribute__((noinline)) void init(void)
 #ifdef GSV_LATE_MUT
     gba_save();                                     /* (mutant: as on NDSPlay063dt's first boot image, the header wiped) */
 #endif
-    pt_load();
     /* the save states' program (sw/savestate): both BIOS images' FIQ vectors, which no DS software uses, branch to it
      * (0xFFFF4000 and 0xE000) */
     SD(0x200007u) = 0xEA000FF7u; SD(0x240007u) = 0xEA0037F7u;
-    c_tog = IO(5) >> 18 & 1;
     c_x = 128; c_y = 96; c_jp = 0x10u << 27 | 0x10u << 22;   /* (sticks centred; c_fbq follows at the first frame, touch off) */
     fl_ss = SS_SUM;
+    IO(1) = c_gs << 10;                             /* (what the GBA slot has, before the DS starts) */
     IO(6) = C_READY;                                /* (controls frames from here) */
     if (PREFETCH) IO(5) = 1u << 29;                 /* new-block events */
+}
+/* Core Setting "Reset Core" (core_top_ds rl_req, read 5 bit 18): the .gba picked now and its save, as at the start, then the DS starts again
+ * (write 1 bit 14, core_top_ds rs_pend). The DS runs on, or waits for a block, until then. The core asks only when no save is
+ * on its way to the SD card */
+static __attribute__((noinline)) void reload(void)
+{
+    if (pf_fly) {                                   /* (as card()) */
+        u32 st;
+        while (!((st = IO(0)) & S_MK)) ctl_poll(st);
+        finish_prefetch(st);
+    }
+    for (u32 i = 0; i < GBA_N; i++) {               /* the old .gba's blocks go */
+        u32 q = SD(TABLE_W + GBA_B0 + i);
+        if (q & 1u << 16) { SD(OWNER_W + (q & 0x3FFFu)) = 0; SD(TABLE_W + GBA_B0 + i) = 0; }
+    }
+    IO(6) = C_LAST;
+    xs = spare[sp_i];
+    gba_save();
+    SD(SLASTW(xs)) = MARKW; SD(SQUAD0W(xs)) = MARKW;
+    c_rl = 1;
 }
 #pragma clang attribute pop
 
@@ -901,6 +794,7 @@ void main(void)
 {
     init();
     for (;;) {
+        if (c_set >> 18 & 1 && !c_rl) reload();
         /* the scan yields to a waiting client (a miss, a hold), not to new-block events: those wait a chunk */
         if (c_ph && !(IO(0) & (S_MISS | S_HOLD | S_SEEN))) { ctl_step(); continue; }
         if (scanning && !(IO(0) & (S_MISS | S_HOLD | S_CPEND | S_KQ))) { scanning = scan_step(); continue; }

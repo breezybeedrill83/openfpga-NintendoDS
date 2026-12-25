@@ -198,6 +198,7 @@ module tb_ds_pocket;
         $display("[%0t] APF %h slot %0d '%s': %0d", $time, c, id, nm, res);
         write_reg(32'hF800_1000, {16'h6F6B, 16'(res)});
     endtask
+    integer gbalate = -1, gbalsz = 0, gbaagain = -1; initial void'($value$plusargs("gbaagain=%d", gbaagain));   // (+gbaagain=F: pressed once more)
     integer gck = 0, gsvspace = 40; initial void'($value$plusargs("gsvspace=%d", gsvspace));
     // +gsvtest: the flash's SDRAM (words 0x30000-0x37FFF) at the frame before the write: the file, or erased
     integer gb_bad = 0;
@@ -529,6 +530,8 @@ module tb_ds_pocket;
         void'($value$plusargs("wspace=%d", wspace));
         if (twspace < 0) twspace = wspace;
         if ($value$plusargs("gba=%s", fname)) begin $readmemh(fname, gbarom); void'($value$plusargs("gbasize=%d", gbasize)); end
+        // +gbalate=F: no .gba at the start; before video frame F it is picked in the menu (0x008A) and Reset Core pressed
+        if ($value$plusargs("gbalate=%d", gbalate)) begin gbalsz = gbasize; gbasize = 0; end
         if ($value$plusargs("gbasav=%s", fname)) begin $readmemh(fname, gsv); void'($value$plusargs("gbasavsize=%d", gsvsize)); end
         void'($value$plusargs("gbasavname=%s", gsvname)); void'($value$plusargs("gbapoke=%d", gbapoke));
         if ($value$plusargs("sav=%s", fname)) begin $readmemh(fname, sv); void'($value$plusargs("savsize=%d", ssv)); end
@@ -620,6 +623,12 @@ module tb_ds_pocket;
             // (+ss_late: a Pocket that serves nothing while the wake's load is not answered)
             serving = 1; if (!(ss_wk && $test$plusargs("ss_late") && dut.sst_busy)) serve_target(); serving = 0;
             ss_step();
+            if (gbalate >= 0 && v_frames >= gbalate) begin
+                gbalate = -1; gbasize = gbalsz;
+                write_reg(32'hF800_0020, 32'd13); write_reg(32'hF800_0024, gbasize); host_command(16'h008A);
+                write_reg(32'h5000_005C, 32'd1); $display("[%0t] a .gba picked, Reset Core pressed", $time);
+            end
+            if (gbaagain >= 0 && v_frames >= gbaagain) begin gbaagain = -1; write_reg(32'h5000_005C, 32'd1); $display("[%0t] Reset Core pressed again", $time); end
             if (rtc2 && rtc_fr >= 3) begin
                 rtc2 = 0;
                 write_reg(32'hF800_0020, 32'd0); write_reg(32'hF800_0024, rtc_d); write_reg(32'hF800_0028, rtc_t);
@@ -701,6 +710,8 @@ module tb_ds_pocket;
     reg [8*256-1:0] shots;
     reg have_shots = 0;
     // the one-screen layout's generation, from the ROM's game code (nds_apf_host gen5)
+    always @(dut.rs_on) $display("[%0t] restart %b, message %0d, gba %b", $time, dut.rs_on, dut.msg, dut.gba_st);
+    always @(dut.msg) $display("[%0t] message %0d", $time, dut.msg);
     always @(dut.gen5_s) $display("[%0t] gen5 = %b", $time, dut.gen5_s);
     initial have_shots = $value$plusargs("shots=%s", shots);
     task automatic write_ppm(input integer lines);

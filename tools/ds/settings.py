@@ -49,6 +49,9 @@ SETTINGS = [
     # Cartridge by default (the maintainer 2026-12-20): with no cartridge in the Pocket the slot reads as empty, as Empty does
     ('Insert Slot 2', 30, 0x5000_0050, 10, 2, 2, [
         (0, 'Empty'), (1, 'GBA ROM File'), (2, 'Cartridge')]),
+    # Reset Core (BreezyDS 0.2.1): an action. The DS starts again without leaving the core, with the .gba now picked and its save
+    # (core_top_ds rl_req). Its packet bit is never set
+    ('Reset Core', 34, 0x5000_005C, 13, 1, 0, [(0, '')]),
     # Skip Firmware (the maintainer 2026-12-19, docs/results/fw-boot-20261219): a check, Off by default and kept. Off, the boot
     # program starts both CPUs at the BIOS reset vectors: the DS's own start-up (Health and Safety, then the menu, which
     # starts the cartridge through its KEY1 commands, answered by SERV). On, the boot program loads the game directly.
@@ -95,7 +98,7 @@ MAX_LABEL = 19   # 18 until "Touch: Cursor Speed" (2026-11-06); the menu showed 
 # RTL names of settings renamed in the menu, so the header's localparams stay put
 TAGS = {f'Touch: {b} Button': f'{b}_IN_TOUCH_MODE' for b in 'ABXY'} | {'Touch: D-Pad Cursor': 'DPAD_CURSOR',
         'Screen Toggle': 'SELECT_LR', 'Touch Toggle': 'SELECT_ABXY', 'Insert Slot 2': 'GBA_SLOT'}
-ACTIONS = set()   # APF 'action' variables (ids): a write each press, the value ignored
+ACTIONS = {34}   # APF 'action' variables (ids): a write each press, the value ignored
 NOT_KEPT = {28}    # ids the Pocket doesn't save
 HIDDEN = {28}      # the hardware has them, the menu doesn't (the lid: save states close it themselves, the maintainer 2026-12-17)
 CHECKS = {28, 29, 33} # APF 'check' variables (ids): Fill Single Screen, Touch: Mark Points, Close Lid, Skip Firmware, Enable Cheats (Screen Gap joined Screen Mode, 2026-12-15)

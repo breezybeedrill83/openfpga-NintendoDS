@@ -157,7 +157,7 @@ module nds_apf_host #(
     input wire bridge_rd,                       // (LINK_FIX 1)
     input wire [3:0] tgt_live,                  // (LINK_FIX 1) core_bridge_cmd_lean: the Pocket's "ok" stands, its result code
     output reg tgt_abort = 0,                   // (LINK_FIX 1) one clock: the command is withdrawn
-    output wire sv_nm,                          // (LINK_FIX 8) the run sv_start begins is of slot 1's name
+    output wire sv_nm,                          // (LINK_FIX 8) the run sv_start begins is of a file's name
     input wire f_full,                          // (LINK_FIX 16) the FIFO
     input wire [13:0] fc_slot,                  // FC_RAM: the slot of block bridge_addr[14:12] (not fc_data's)
     // results
@@ -308,7 +308,7 @@ module nds_apf_host #(
     always @(posedge clk) sv_busy <= SAVE_FLUSH != 0 && (LINK_FIX >> 9 & 1) != 0 && ((sv_gds || sv_gg) && !sv_slow && !sv_hold || tgt_sv || sv_start);
     wire mark_ok = !bridge_wr && (!L_MARK || !f_wr && !f_full);          // (T_MARK's clock)
     wire mark_now = L_MARK && tst == T_MARK && mark_ok;
-    assign sv_nm = L_OPEN && opn && x_one;
+    assign sv_nm = L_OPEN && opn;                                        // (every name: the GBA save's no longer lies in the DS game's save)
     reg [2:0] err = 0;
     // (a block that is not whole although it ended "ok": a word lost to a full FIFO; a block of the GBA save without its last word, a file
     // shorter than 128 KiB for one. Its marker says so)

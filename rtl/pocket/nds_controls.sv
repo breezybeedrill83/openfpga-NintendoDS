@@ -98,6 +98,10 @@ module nds_controls #(
                                             // 2 normal, 3 fast
     input wire [1:0] rotation,              // Screen Mode Rotate CW/CCW: 0 off, 1 left (CCW), 2 right (CW)
     input wire page,                        // the one screen shows a touch-screen page by itself (nds_video), any clock
+    output reg info_t = 0,                  // turns with SELECT + L + R: the GBA slot message (nds_video)
+    input wire rl_req,                      // Reset Core: the firmware is asked for the GBA files again (read 5 bit 18, clk_bus)
+    output reg rl_done_t = 0,               // turns when they are in (write 1 bit 14)
+    output reg [1:0] gba_st = 0,            // write 1 [11:10]: 1 a .gba is loaded, 2 with its save
     output wire [1:0] layout,               // 3 one screen (combined), 2 the bottom screen (SELECT + L or R, each way)
     output wire touch,                      // touch mode, in effect (not in top only)
     output wire cursor,                     // draw the cursor
@@ -140,6 +144,7 @@ module nds_controls #(
     reg [1:0] sh = 0;                       // {R, L}
     always @(posedge clk) sh <= reset || !sh_held ? 2'd0 : sh | combos[1:0];
     wire act = sh_go && (sh[0] ^ sh[1]);    // (L and R together are no step)
+    always @(posedge clk) if (sh_go && sh == 2'b11) info_t <= !info_t;
     // the analog controller: its type, and the sticks sampled once a DS frame (they move at most once a millisecond,
     // so a sample caught mid-update is one frame's cursor step at worst; the D-pad's stick up to a frame later).
     // Only each axis's top five bits ({RY, RX, LY, LX}[7:3]) are kept, and for the left stick whether its low three
@@ -336,6 +341,7 @@ module nds_controls #(
         // and whether it holds a press, applied on every clock as above
         if (io_we1) begin
             s_press <= {io_wd[1:0], io_wd[5:4]}; s_hold <= {io_wd[3:2], io_wd[7:6]};
+            gba_st <= io_wd[11:10]; if (io_wd[14]) rl_done_t <= !rl_done_t;
             g_act <= io_wd[8]; shown_q <= io_wd[9]; g_yx <= io_wd[31:16];
         end
         sdir <= reset || !ana ? 4'd0 : sdir & s_hold | ~sdir & s_press;
@@ -347,7 +353,7 @@ module nds_controls #(
     assign {pen_y, pen_x} = pen_yx;
     assign cur_x = pen_x; assign cur_y = pen_y;
     assign io_pend = pend;
-    assign io_r0 = io_sel ? {9'd0, setup, rotation, keys[START], 1'b0, dpad, gest} :
+    assign io_r0 = io_sel ? {9'd0, setup, rotation, keys[START], rl_req, dpad, gest} :
                    {cursor_stick, apf_joy[15:11], |apf_joy[10:8], apf_joy[7:3], |apf_joy[2:0], snap[9:0]};
     assign io_pen = snap[10];
     end endgenerate

@@ -220,7 +220,7 @@ echo "PROJECT_REVISION = \"$top\"" > $top.qpf
   done
   echo "set_global_assignment -name SEARCH_PATH \"$root/rtl/pocket\""     # nds_settings.svh
   for f in nds_sig.sv nds_cdc.sv nds_pll_ds.sv nds_sdram_mc.sv nds_sdram_bus.sv nds_apf_host.sv nds_fetch_hold.sv nds_save_read.sv nds_ss.sv nds_cart_cache.sv nds_cart_scpu.sv nds_gba_cart.sv nds_bport_share.sv nds_bus_tests.sv \
-           nds_log.sv psx_pocket_pad_combo.sv nds_controls.sv nds_x2b.sv nds_psram.sv nds_psb.sv nds_combine.sv nds_combine_map.sv nds_video.sv nds_audio_interp.sv nds_sram.sv core_top_ds.sv; do
+           nds_log.sv psx_pocket_pad_combo.sv nds_controls.sv nds_x2b.sv nds_psram.sv nds_psb.sv nds_combine.sv nds_combine_map.sv nds_msg_rom.sv nds_video.sv nds_audio_interp.sv nds_sram.sv core_top_ds.sv; do
     echo "set_global_assignment -name SYSTEMVERILOG_FILE \"$root/rtl/pocket/$f\""
   done
   # PSRAM read data and WAIT in the input registers, as PocketQuake and openfpga-PlayStation's PSRAM probes
