@@ -54,41 +54,13 @@ SETTINGS = [
     # starts the cartridge through its KEY1 commands, answered by SERV). On, the boot program loads the game directly.
     # Read at the start (0xF18 bit 1 = not skipped), so a change takes effect at the next launch or reset. Above Screen
     # Mode (2026-12-19), after Insert Slot 2 (2026-12-20)
-    ('Skip Firmware', 29, 0x5000_004C, 9, 1, 0, [
+    ('Skip Firmware', 29, 0x5000_004C, 9, 1, 1, [      # (BreezyDS: On by default, straight into the game as in 0.1)
         (0, 'Off'), (1, 'On')]),
     # Enable Cheats (2026-12-24): a check, On by default and kept, under Skip Firmware. Off, the Cheat Manager's codes stay loaded
     # but none runs (nds_ss chen: no new trap), so it works at once during a game too. What a code has already written stays written
     ('Enable Cheats', 33, 0x5000_0058, 12, 1, 1, [
         (0, 'Off'), (1, 'On')]),
-    # Screen Mode (2026-12-15): one list for the four settings it replaces — Screen Rotation (id 8,
-    # 2026-10-28, docs/screen-orientation.md), Screen Gap (id 18, 2026-12-14, the NDS Plus fork), Picture in
-    # Picture (id 22, 2026-12-14, issue #19) and PiP: Entry Corner (id 23). They were already mutually
-    # exclusive in the RTL (core_top_ds pip_on: PiP only unrotated, and it outranks Fill Single Screen; the gap and the rotation are
-    # stacked-layout only), so the menu says so too. Rotate CW is the old Right (clockwise), Rotate CCW the
-    # old Left. Ids 8, 18, 22, 23 and 25 are not reused; a saved Screen Rotation / Gap / PiP choice does not
-    # carry over (the Pocket keys saved settings by id). The corner the small screen starts in is gone with
-    # Entry Corner: the Screen Toggle combo walks a fixed ring (nds_controls pip_pos)
-    # Id 31 since 0.6.0 (25 in 0.5.6): the Pocket keeps a saved choice as its position in the list (2026-12-01), and 0.5.6 had
-    # PiP: Bottom Screen where Focused Screen is now, so a saved PiP came back as Focused Screen. With the new id it starts at Default once
-    ('Screen Mode', 31, 0x5000_0040, 4, 3, 0, [
-        (0, 'Default'), (1, 'Show Screen Gap'),
-        # (the maintainer 2026-12-18, issue 20; docs/results/stacked-layout) Focused Screen: one screen pixel-doubled and the other
-        # at its own size, centered, in the DS's order (top above bottom). SELECT + L or SELECT + R swaps the large
-        # screen (the maintainer 2026-12-19: each press, top, bottom, top), SELECT + L + R puts the top one large (Screen Toggle
-        # Off: stays); nds_controls focus_bot. Listed third, above PiP (the maintainer 2026-12-19); value 6 kept, so saved
-        # choices carry over (interact.json's defaultval is the position of Default, still 0)
-        (6, 'Focused Screen'),
-        # Picture in Picture (the maintainer 2026-12-21): one option for the two of 2026-12-15 (a saved 3, PiP: Top Screen, acts as it).
-        # SELECT + L/R swap the screens, Left/Right move the small one round eight places, Up/Down its transparency
-        (2, 'Picture in Picture'),
-        (4, 'Rotate CW'), (5, 'Rotate CCW')]),
-    # Fill Single Screen (2026-11-14 as "Aspect Ratio: Original / Fill Screen"; a checkbox since 2026-12-01, as
-    # openfpga-PlayStation's "Fill Screen" of 2026-11-29; same id, address and bit, so saved choices carry over): single-screen
-    # layouts only (top only, bottom only) go through video.json mode 6 at the Pocket's 10:9, 16:9 docked. Stacked
-    # keeps its shape (two screens can't fill the Pocket); rotated single screens too (APF has 8 scaler modes: their
-    # two Fill twins don't fit)
-    ('Fill Single Screen', 15, 0x5000_002C, 0, 1, 0, [
-        (0, 'Off'), (1, 'On')]),
+    # (one screen: no Screen Mode, id 31, nor Fill Single Screen, id 15)
     # the maintainer 2026-11-27: "Screen Toggle" and "Cursor Toggle", named for what they toggle, options Off or the combo (ids, values and
     # defaults unchanged, so saved choices carry over; 0 = the combo on). Screen Toggle 2 bits since 2026-11-27
     # (nds_controls toggle): L3, a docked controller's left stick button, cycles the layouts forward (R3 stays the
@@ -113,11 +85,7 @@ SETTINGS = [
 ] + [(f'Touch: {b} Button', vid, addr, bit, GEST_W, dv, GESTURES)   # 4 bits for Rub (packet bits 20-35)
      for b, vid, addr, bit, dv in [('A', 11, 0x5000_001C, 20, 1), ('B', 12, 0x5000_0020, 24, 0),
                                    ('X', 13, 0x5000_0024, 28, 0), ('Y', 14, 0x5000_0028, 32, 0)]] + [
-    # Touch: Mark Points (2026-12-16), last, under the buttons it marks: a check. Turned on it starts setup: the firmware (sw/scpu/cache.c)
-    # asks in turn for every button above that isn't None; that button places its point at the cursor, START leaves
-    # it without one. Turned off it forgets the points. Saved on, a launch changes nothing. (Id 24 at 0x5000003C was a 16-option mask of the buttons until then)
-    ('Touch: Mark Points', 26, 0x5000_0044, 7, 1, 0, [
-        (0, 'Off'), (1, 'On')]),
+    # (nor Touch: Mark Points, id 26: its picture needs GuardianSoul's nds_video)
     # the DS's lid (2026-12-17): the game puts itself to sleep while it is on. Not kept: a game never starts closed
     ('Close Lid', 28, 0x5000_0048, 8, 1, 0, [
         (0, 'Off'), (1, 'On')]),
@@ -126,11 +94,11 @@ PACKET_BITS = 36
 MAX_LABEL = 19   # 18 until "Touch: Cursor Speed" (2026-11-06); the menu showed 19 in #217
 # RTL names of settings renamed in the menu, so the header's localparams stay put
 TAGS = {f'Touch: {b} Button': f'{b}_IN_TOUCH_MODE' for b in 'ABXY'} | {'Touch: D-Pad Cursor': 'DPAD_CURSOR',
-        'Screen Toggle': 'SELECT_LR', 'Touch Toggle': 'SELECT_ABXY', 'Fill Single Screen': 'ASPECT_RATIO', 'Touch: Mark Points': 'SETUP_POINTS', 'Insert Slot 2': 'GBA_SLOT'}
+        'Screen Toggle': 'SELECT_LR', 'Touch Toggle': 'SELECT_ABXY', 'Insert Slot 2': 'GBA_SLOT'}
 ACTIONS = set()   # APF 'action' variables (ids): a write each press, the value ignored
 NOT_KEPT = {28}    # ids the Pocket doesn't save
 HIDDEN = {28}      # the hardware has them, the menu doesn't (the lid: save states close it themselves, the maintainer 2026-12-17)
-CHECKS = {15, 26, 28, 29, 33} # APF 'check' variables (ids): Fill Single Screen, Touch: Mark Points, Close Lid, Skip Firmware, Enable Cheats (Screen Gap joined Screen Mode, 2026-12-15)
+CHECKS = {28, 29, 33} # APF 'check' variables (ids): Fill Single Screen, Touch: Mark Points, Close Lid, Skip Firmware, Enable Cheats (Screen Gap joined Screen Mode, 2026-12-15)
 
 
 def interact_variables():

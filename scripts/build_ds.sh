@@ -220,7 +220,7 @@ echo "PROJECT_REVISION = \"$top\"" > $top.qpf
   done
   echo "set_global_assignment -name SEARCH_PATH \"$root/rtl/pocket\""     # nds_settings.svh
   for f in nds_sig.sv nds_cdc.sv nds_pll_ds.sv nds_sdram_mc.sv nds_sdram_bus.sv nds_apf_host.sv nds_fetch_hold.sv nds_save_read.sv nds_ss.sv nds_cart_cache.sv nds_cart_scpu.sv nds_gba_cart.sv nds_bport_share.sv nds_bus_tests.sv \
-           nds_log.sv psx_pocket_pad_combo.sv nds_controls.sv nds_x2b.sv nds_psram.sv nds_psb.sv nds_video.sv nds_audio_interp.sv nds_sram.sv core_top_ds.sv; do
+           nds_log.sv psx_pocket_pad_combo.sv nds_controls.sv nds_x2b.sv nds_psram.sv nds_psb.sv nds_combine.sv nds_combine_map.sv nds_video.sv nds_audio_interp.sv nds_sram.sv core_top_ds.sv; do
     echo "set_global_assignment -name SYSTEMVERILOG_FILE \"$root/rtl/pocket/$f\""
   done
   # PSRAM read data and WAIT in the input registers, as PocketQuake and openfpga-PlayStation's PSRAM probes
@@ -450,8 +450,8 @@ if {[get_collection_size $epo] > 0 && [get_collection_size $epr] > 0} {
 # hold: against the clk_vid edge one clk_sys period before the launch (the
 # real margin is two). #578: -0.573 ns hold on rgb[4] -> o_rgb[4] at the
 # coincident edge, which the free-running phase before this allowed.
-set vout [get_registers "*|nds_video:video|rgb\[*\] *|nds_video:video|de *|nds_video:video|hs *|nds_video:video|vs *|nds_video:video|skip"]
-set vin [get_registers "*|o_rgb\[*\] *|o_de *|o_hs *|o_vs *|o_skip"]
+set vout [get_registers "*|nds_video:video|rgb\[*\] *|nds_video:video|de *|nds_video:video|hs *|nds_video:video|vs"]
+set vin [get_registers "*|o_rgb\[*\] *|o_de *|o_hs *|o_vs"]
 # VID2X (core_top_ds, docs/results/stacked-layout): clk_vid = clk_sys / 2 and nds_video changes its outputs one clk_sys
 # clock after a clk_vid edge (also its skip), so o_* take each value one clk_sys period after its launch: setup one
 # period; hold as before (the clk_vid edge one clk_sys period before the launch). One period is also safe without VID2X.

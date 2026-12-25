@@ -580,7 +580,6 @@ module tb_ds_pocket;
             if ($test$plusargs("skipfw")) write_reg(32'h5000_0000 + 32'(4 * dut.SET_SKIP_FIRMWARE_IDX), 32'd1);
             // +pippos=N: Picture in Picture (nds_controls pip_pos: 0 hidden, 4 top left, 5 top right, 6 bottom right,
             // 7 bottom left)
-            if ($value$plusargs("pippos=%d", rot)) force dut.pip_pos = rot[2:0];
             // +gest_a/b/x/y=N: the Core Settings "A/B/X/Y in Touch Mode" (tools/ds/settings.py)
             if ($value$plusargs("gest_a=%d", rot)) write_reg(32'h5000_001C, rot);
             if ($value$plusargs("gest_b=%d", rot)) write_reg(32'h5000_0020, rot);
@@ -747,7 +746,7 @@ module tb_ds_pocket;
                 // (S21: a frame of another line count, VS moving between DS lines 2 and 195, is that switch frame too)
                 if (dut.S21 != 0 && !v_swf && v_y != 385 && !(v_y == 193 && v_w == 256) && !(v_y == 475 && v_slot == 7) && !(v_y == 577 && v_slot == 3)) v_swf = 1;
                 if (v_swf) begin v_sw++; $display("video: frame %0d switches layout (%0d lines)", v_frames + 1, v_y + 1); if (v_sw > 1) begin v_errors++; $display("ERROR video: a second layout-switch frame"); end end
-                else if (v_y != 385 && !(v_y == 193 && v_w == 256) && !(v_y == 475 && v_slot == 7) && !(v_y == 577 && v_slot == 3 && dut.S21 != 0)) begin v_errors++; if (v_errors < 5) $display("ERROR video: %0d DE lines in a frame", v_y + 1); end
+                else if (v_y != 385 && v_y != 231 && !(v_y == 193 && v_w == 256) && !(v_y == 475 && v_slot == 7) && !(v_y == 577 && v_slot == 3 && dut.S21 != 0)) begin v_errors++; if (v_errors < 5) $display("ERROR video: %0d DE lines in a frame", v_y + 1); end
                 if (have_shots && !stop_serving) write_ppm(v_y - 1);   // (none during the quit read-backs)
                 v_frames++;
                 $display("[%0t] video frame %0d: %0d lines; DS frames %0d, retired 9:%0d 7:%0d, pc 9:%h 7:%h, cache fetches %0d",

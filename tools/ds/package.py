@@ -36,11 +36,10 @@ def art(png, size):
     return (ROOT / 'support/pocket-art' / png).with_suffix('.bin').read_bytes()
 
 ROOT = Path(__file__).resolve().parents[2]
-CORE = 'GuardianSoul.NintendoDS'
+AUTHOR, SHORT = 'breezybeedrill83', 'BreezyDS'
+CORE = f'{AUTHOR}.{SHORT}'   # the core's folder: installs beside GuardianSoul's core
 PLATFORM = 'nds'  # the maintainer 2026-11-06: as the other cores (gba, n64); the release's platform
-POINTS_FILE = 'touch-points.bin'  # Touch: Mark Points (sw/scpu/cache.c pt_load; core_top_ds PTS)
-POINTS_BYTES = 16
-VERSION = '0.5.1'   # the 0.5.1 release candidate (the maintainer 2026-11-06); the public zip: package_release.py --version 0.5.1
+VERSION = '0.2.0'
 
 NOTICE = """The Nintendo DS core for Analogue Pocket is distributed under the GNU General
 Public License, version 3 or (at your option) any later version. It contains
@@ -96,9 +95,9 @@ def main():
     # boot program finds no cheat program in SDRAM and starts the game as with CHEATS = 0. It wins over --cheats
     cheats = '--cheats' in sys.argv[3:] and '--without-cheats' not in sys.argv[3:]
     desc = next((a.split('=', 1)[1] for a in sys.argv[3:] if a.startswith('--desc=')),
-                'Nintendo DS (NDS_Pocket Phase 2: CPUs, system, 2D; no 3D or sound yet)')
+                'DS Pokemon gens 4 and 5 on one screen. Based on GuardianSoul 0.6.0')
     if diag:
-        CORE = 'GuardianSoul.NintendoDSDiag'
+        CORE = f'{AUTHOR}.{SHORT}Diag'
     rbf, out = Path(sys.argv[1]), Path(sys.argv[2])
     original = rbf.read_bytes()
     if len(original) < 10000:
@@ -118,9 +117,9 @@ def main():
         (core / name).write_text(json.dumps(value, indent=2) + '\n')
     write('core.json', {'core': {
         'magic': 'APF_VER_1',
-        'metadata': {'platform_ids': [PLATFORM, 'gba'] + ['cheats'] * cheats, 'shortname': 'NintendoDSDiag' if diag else 'NintendoDS',
+        'metadata': {'platform_ids': [PLATFORM, 'gba'] + ['cheats'] * cheats, 'shortname': CORE.split('.')[1],
                      'description': desc,
-                     'author': 'GuardianSoul', 'url': 'https://github.com/GuardianSoul/openfpga-NintendoDS', 'version': VERSION, 'date_release': '2026-10-23'},
+                     'author': AUTHOR, 'url': 'https://github.com/breezybeedrill83/openfpga-NintendoDS', 'version': VERSION, 'date_release': '2026-12-25'},
         'framework': {'target_product': 'Analogue Pocket', 'version_required': '1.1',
                       'sleep_supported': True, 'dock': {'supported': True, 'analog_output': False},
                       'hardware': {'link_port': False, 'cartridge_adapter': 0 if gba_cart else -1}},
@@ -136,8 +135,9 @@ def main():
          'size_exact': 16384, 'address': '0x10100000'},
         {'name': 'Firmware', 'id': 4, 'required': True, 'parameters': '0x08', 'filename': 'firmware.bin',
          'size_maximum': '0x80000', 'address': '0x10200000'},
-        {'name': 'Touch Points', 'id': 9, 'required': False, 'parameters': '0x00', 'nonvolatile': True,
-         'filename': POINTS_FILE, 'extensions': ['bin'], 'size_maximum': POINTS_BYTES, 'address': '0x60200000'},
+        # (no file: it keeps the data-table positions of the slots after it. GuardianSoul's core has Touch: Mark Points' file here)
+        {'name': 'Unused', 'id': 9, 'required': False, 'parameters': '0x08', 'filename': 'unused.bin',
+         'size_maximum': 16, 'address': '0x40000000'},
         # after slot 9: core_top_ds's LOG_POS = 4 is its data-table position
         {'name': 'ROM Tables', 'id': 5, 'required': False, 'parameters': '0x08', 'extensions': ['ndt'],
          'size_maximum': '0x90000', 'address': '0x30000000'},
@@ -165,31 +165,10 @@ def main():
            # gba_save), so no file name; not nonvolatile: the core writes it back itself, and only a 128 KiB save the DS changed
            {'name': 'GBA Save', 'id': 14, 'required': False, 'parameters': '0x1000000', 'deferload': True,
             'extensions': ['sav'], 'address': '0x60100000'}] + CHEAT_SLOTS * cheats}})
-    # slot 0: stacked (256 x 384, two 4:3 screens); slot 1: one screen
+    # nds_video: one screen, square pixels, the Pocket's own 10:9
     write('video.json', {'video': {'magic': 'APF_VER_1', 'scaler_modes': [
-        {'width': 256, 'height': 384, 'aspect_w': 2, 'aspect_h': 3, 'rotation': 0, 'mirror': 0},
-        {'width': 256, 'height': 192, 'aspect_w': 4, 'aspect_h': 3, 'rotation': 0, 'mirror': 0},
-        # rotated for book-style games (Core Setting "Rotation", docs/screen-orientation.md; the maintainer confirmed
-        # 270 = Left, anticlockwise, and 90 = Right on the Pocket): stacked 2 Left (Right: 2 turned over in nds_video);
-        # one screen (top only or bottom only) 4 Left (Right: 4 turned over)
-        {'width': 256, 'height': 384, 'aspect_w': 2, 'aspect_h': 3, 'rotation': 270, 'mirror': 0},
-        # (slot 3, the maintainer 2026-12-18: stacked rotated right is slot 2 turned over in nds_video, STK_FLIP) Screen Mode
-        # Focused Screen: 512 x 576, one screen pixel-doubled over or under the other at 256 x 192
-        # (nds_video S21; square pixels, 8:9, docked too)
-        {'width': 512, 'height': 576, 'aspect_w': 8, 'aspect_h': 9, 'rotation': 0, 'mirror': 0},
-        {'width': 256, 'height': 192, 'aspect_w': 4, 'aspect_h': 3, 'rotation': 270, 'mirror': 0},
-        # (slot 5, the maintainer 2026-12-14: one screen rotated right is slot 4 turned over in nds_video) Picture in Picture: 512 x 460 (10:9),
-        # the large screen pixel-doubled and the other at 256 x 192 in one of eight places (nds_video cv)
-        {'width': 512, 'height': 460, 'aspect_w': 10, 'aspect_h': 9, 'rotation': 0, 'mirror': 0},
-        # Core Setting "Aspect Ratio: Fill Screen" (nds_video): top only or bottom only, unrotated, at the Pocket's
-        # own 10:9 and 16:9 docked, as openfpga-PlayStation's Fill modes; stacked and rotated layouts keep their shape
-        # (APF takes 8 modes: 7 is free)
-        {'width': 256, 'height': 192, 'aspect_w': 10, 'aspect_h': 9, 'dock_aspect_w': 16, 'dock_aspect_h': 9,
-         'rotation': 0, 'mirror': 0},
-        # Core Setting "Screen Gap" (nds_video): stacked, unrotated, with 90 black lines between the screens
-        {'width': 256, 'height': 474, 'aspect_w': 128, 'aspect_h': 237, 'rotation': 0, 'mirror': 0}],
-        # the Pocket's own display modes (main edc35b6c8; this line's base predated it, so its cards showed only CRT):
-        # applied by the scaler, no FPGA logic; generic LCD modes first, Backlit colour LCD the DS's own screen type
+        {'width': 256, 'height': 230, 'aspect_w': 256, 'aspect_h': 230, 'rotation': 0, 'mirror': 0}],
+        # the Pocket's own display modes, applied by the scaler, no FPGA logic
         'display_modes': [{'id': i} for i in ('0x40', '0x30', '0x20', '0x41', '0x42', '0x10')]}})
     # the boot ROM slot's file (ID 12, as NDS Plus does): the boot ROM in 8 KiB, SERV's firmware in 24 KiB, the save states' program in 16 KiB (48 KiB,
     # size_exact above; sim/pocket_ds/run.py loads the same), so a card never ships a stale one
@@ -220,7 +199,7 @@ def main():
                                          'messages': []}})
     write('variants.json', {'variants': {'magic': 'APF_VER_1', 'variant_list': []}})
     write('audio.json', {'audio': {'magic': 'APF_VER_1'}})
-    (core / 'info.txt').write_text(ABOUT.format(author='GuardianSoul', repo='https://github.com/GuardianSoul/openfpga-NintendoDS')
+    (core / 'info.txt').write_text(ABOUT.format(author='GuardianSoul', repo='https://github.com/breezybeedrill83/openfpga-NintendoDS')
         + ('\nNDSDiag: on quit, the diagnostics log goes to Saves/nds/common/<game>.ndg.\n' if diag else ''))
     notices = core / 'licenses'
     notices.mkdir()

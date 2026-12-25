@@ -4,8 +4,6 @@ localparam integer SET_BITS = 36;
 localparam integer SET_GBA_SLOT_IDX = 20, SET_GBA_SLOT_BIT = 10, SET_GBA_SLOT_W = 2;   // "Insert Slot 2"
 localparam integer SET_SKIP_FIRMWARE_IDX = 19, SET_SKIP_FIRMWARE_BIT = 9, SET_SKIP_FIRMWARE_W = 1;   // "Skip Firmware"
 localparam integer SET_ENABLE_CHEATS_IDX = 22, SET_ENABLE_CHEATS_BIT = 12, SET_ENABLE_CHEATS_W = 1;   // "Enable Cheats"
-localparam integer SET_SCREEN_MODE_IDX = 16, SET_SCREEN_MODE_BIT = 4, SET_SCREEN_MODE_W = 3;   // "Screen Mode"
-localparam integer SET_ASPECT_RATIO_IDX = 11, SET_ASPECT_RATIO_BIT = 0, SET_ASPECT_RATIO_W = 1;   // "Fill Single Screen"
 localparam integer SET_SELECT_LR_IDX = 5, SET_SELECT_LR_BIT = 18, SET_SELECT_LR_W = 2;   // "Screen Toggle"
 localparam integer SET_SELECT_ABXY_IDX = 6, SET_SELECT_ABXY_BIT = 1, SET_SELECT_ABXY_W = 1;   // "Touch Toggle"
 localparam integer SET_DPAD_CURSOR_IDX = 2, SET_DPAD_CURSOR_BIT = 2, SET_DPAD_CURSOR_W = 2;   // "Touch: D-Pad Cursor"
@@ -13,6 +11,5 @@ localparam integer SET_A_IN_TOUCH_MODE_IDX = 7, SET_A_IN_TOUCH_MODE_BIT = 20, SE
 localparam integer SET_B_IN_TOUCH_MODE_IDX = 8, SET_B_IN_TOUCH_MODE_BIT = 24, SET_B_IN_TOUCH_MODE_W = 4;   // "Touch: B Button"
 localparam integer SET_X_IN_TOUCH_MODE_IDX = 9, SET_X_IN_TOUCH_MODE_BIT = 28, SET_X_IN_TOUCH_MODE_W = 4;   // "Touch: X Button"
 localparam integer SET_Y_IN_TOUCH_MODE_IDX = 10, SET_Y_IN_TOUCH_MODE_BIT = 32, SET_Y_IN_TOUCH_MODE_W = 4;   // "Touch: Y Button"
-localparam integer SET_SETUP_POINTS_IDX = 17, SET_SETUP_POINTS_BIT = 7, SET_SETUP_POINTS_W = 1;   // "Touch: Mark Points"
 localparam integer SET_CLOSE_LID_IDX = 18, SET_CLOSE_LID_BIT = 8, SET_CLOSE_LID_W = 1;   // "Close Lid"
-localparam [SET_BITS-1:0] SET_DEFAULT = 36'h101808;
+localparam [SET_BITS-1:0] SET_DEFAULT = 36'h101A08;

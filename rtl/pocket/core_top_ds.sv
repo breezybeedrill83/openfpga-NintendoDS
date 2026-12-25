@@ -214,9 +214,9 @@ module core_top #(
     // other layouts' pixels every other clk_vid edge, the edge between with APF video_skip); S21 Screen Mode Focused Screen (the top
     // or the bottom screen large, nds_controls focus_bot), 512 x 576 in scaler slot 3 (needs VID2X); STK_FLIP stacked rotated right through the
     // rotated-left slot 2, turned over in nds_video (frees slot 3). 0, 0, 0: as before
-    parameter integer VID2X = 1,
-    parameter integer S21 = 1,
-    parameter integer STK_FLIP = 1,
+    parameter integer VID2X = 0,
+    parameter integer S21 = 0,
+    parameter integer STK_FLIP = 0,
     parameter integer RING = 1,                     // 1: the 3D line ring's SDRAM ports (rg_*: block reads on bus port 6, writes into the write chain)
     parameter integer RING_VQ = 1,                  // the ring's port 6 waiting flag registered in the SDRAM arbiter (nds_sdram_bus RV: #2314 m_take[6]/take_t -> g_rb)
     parameter integer A9_EVB = 1,                   // 1: the ARM9's eviction buffer (nds_top A9_EVB)
@@ -281,11 +281,11 @@ module core_top #(
     // switchable 3D features (nds_top G3D_*; 1 = as the DS, 0 = the DS's
     // behaviour with the feature off; docs/budget-3d.md options table)
     parameter integer G3D_AA = 1,                   // anti-aliasing as the DS (the maintainer 2026-12-18: full AA), with G3D_LOWER on the lean final pass (gpu3d_raster LBA)
-    parameter integer G3D_TOON = 1,                 // restore order item 6 (budget-3d), room: nds_g3d_store WQ_M10K
-    parameter integer G3D_FOG = 1,                  // restore order (the maintainer 2026-12-01): toon > fog; gpu3d_fpass fog-lean (docs/results/fog-restore-20261201)
+    parameter integer G3D_TOON = 0,                 // restore order item 6 (budget-3d), room: nds_g3d_store WQ_M10K
+    parameter integer G3D_FOG = 0,                  // restore order (the maintainer 2026-12-01): toon > fog; gpu3d_fpass fog-lean (docs/results/fog-restore-20261201)
     parameter integer G3D_ATEST = 1,                // restore order item 1 (budget-3d): ~0 ALMs (Yosys −11 LUT)
-    parameter integer G3D_EDGE = 1,                 // edge marking on the lean final pass (gpu3d_raster EDL)
-    parameter integer G3D_SHADOW = 1,               // shadow polygons (with G3D_LOWER: the two-bit stencil, shadows on the lower layer)
+    parameter integer G3D_EDGE = 0,                 // edge marking on the lean final pass (gpu3d_raster EDL)
+    parameter integer G3D_SHADOW = 0,               // shadow polygons (with G3D_LOWER: the two-bit stencil, shadows on the lower layer)
     parameter integer G3D_REAR = 1,                 // the rear-plane bitmap (DISP3DCNT bit 14; docs/core-vs-ds.md J16)
     parameter integer G3D_LOWER = 1,                // the lower 3D layer (AA, shadows and translucent edges blend with it): gpu3d_raster LBA, 5 M10K
     parameter integer G3D_TCV2 = 1,                 // ... nds_g3d_cache2 (prefetch scanner; replaces FAST/MIF2)
@@ -497,7 +497,7 @@ module core_top #(
     // data slot 9: the touch points (PTS; sw/scpu/cache.c pt_load): 16 bytes the Pocket loads at launch and writes back on
     // quit, at bridge 0x60200000, SDRAM word 0xE0000 (nds_apf_host, nds_save_read TWO); tools/ds/package.py POINTS_SLOT.
     // With NDS_DEBUG it is the debug log's slot (516 bytes at 0x40000000: 128 words + 4 spare for the one-word read lag)
-    localparam PTS = NDS_DEBUG == 0 && DIAG == 0 && PSB_ON == 0;
+    localparam PTS = 0;                     // (one screen: no Mark Points, no file; tools/ds/package.py)
     localparam [31:0] LOG_BYTES = NDS_DEBUG != 0 ? 32'd516 : 32'd16;
     localparam integer PSB_ON = PSB != 0 && DIAG == 0 ? 1 : 0;   // (the probe needs DIAG's port and slot: DIAG wins)
 
@@ -611,6 +611,7 @@ module core_top #(
     wire [119:0] fc_data74;
     wire [13:0] fc_slot74;                  // (SHELL_CPU: from the cache's MLAB, read at the bridge's address)
     wire sizes_valid;
+    wire gen5_74;                           // Black, White, Black 2 or White 2 (the host, from the ROM's header)
     wire gba_loaded74;                      // GBA_SLOT: a .gba is loaded (the host's scan)
     localparam [15:0] GBA_DS = 16'd13, GBA_SV = 16'd14;   // the GBA slot's data slots: the .gba, its save
     wire [31:0] rom_size, size9, size7, sizefw, ms;
@@ -643,7 +644,7 @@ module core_top #(
         .tgt_ack(tgt_ack), .tgt_done(tgt_done), .tgt_err(tgt_err), .tgt_get(tgt_get), .tgt_open(tgt_open), .sv_g(sv_g), .gba_dirty(gba_dirty74[1]),
         .f_wr(f_wr), .f_data(f_wdata), .fc_recv(fc_recv), .fc_data(fc_data74), .fc_slot(fc_slot74), .fc_hold(fc_hold),
         .bridge_rd(bridge_rd), .tgt_live(tgt_live), .tgt_abort(tgt_abort), .sv_nm(sv_nm), .f_full(f_full),
-        .sizes_valid(sizes_valid), .gba_loaded(gba_loaded74), .rom_size(rom_size), .bios9_size(size9), .bios7_size(size7), .fw_size(sizefw),
+        .sizes_valid(sizes_valid), .gba_loaded(gba_loaded74), .gen5(gen5_74), .rom_size(rom_size), .bios9_size(size9), .bios7_size(size7), .fw_size(sizefw),
         .crc9(), .crc7(), .crcfw(), .load_jumps(), .load_words(),
         .a_state(), .a_crc(), .a_sig(), .a_words(), .a_ms(),
         .a_cmds(), .a_errors(), .a_jumps(), .f_cmds(), .f_errors(), .ms(ms));
@@ -925,9 +926,7 @@ module core_top #(
 
     // ---------------- controls (clk_bus) ----------------
     wire [1:0] layout_sel;
-    wire pip_show;                          // Picture in Picture: the small screen shows, its place and transparency (nds_controls)
-    wire [2:0] pip_pos;
-    wire [2:0] pip_alpha;
+    wire view_page;                         // nds_video: a touch-screen page is up
     wire touch, cursor, pen;
     wire [7:0] cur_x, cur_y, pen_x, pen_y;
     wire [15:0] ds_keys;
@@ -951,11 +950,8 @@ module core_top #(
                 SET_SELECT_LR_IDX:     set_a[SET_SELECT_LR_BIT +: SET_SELECT_LR_W] <= set_v(SET_SELECT_LR_W);
                 SET_SELECT_ABXY_IDX:   set_a[SET_SELECT_ABXY_BIT +: SET_SELECT_ABXY_W] <= set_v(SET_SELECT_ABXY_W);
                 SET_DPAD_CURSOR_IDX:   set_a[SET_DPAD_CURSOR_BIT +: SET_DPAD_CURSOR_W] <= set_v(SET_DPAD_CURSOR_W);
-                SET_SCREEN_MODE_IDX:   set_a[SET_SCREEN_MODE_BIT +: SET_SCREEN_MODE_W] <= set_v(SET_SCREEN_MODE_W);
-                SET_ASPECT_RATIO_IDX:  set_a[SET_ASPECT_RATIO_BIT +: SET_ASPECT_RATIO_W] <= set_v(SET_ASPECT_RATIO_W);
                 SET_CLOSE_LID_IDX:     set_a[SET_CLOSE_LID_BIT +: SET_CLOSE_LID_W] <= set_v(SET_CLOSE_LID_W);
                 SET_GBA_SLOT_IDX:      if (GBA_SLOT != 0) set_a[SET_GBA_SLOT_BIT +: SET_GBA_SLOT_W] <= set_v(SET_GBA_SLOT_W);
-                SET_SETUP_POINTS_IDX:  set_a[SET_SETUP_POINTS_BIT +: SET_SETUP_POINTS_W] <= set_v(SET_SETUP_POINTS_W);
                 SET_A_IN_TOUCH_MODE_IDX: set_a[SET_A_IN_TOUCH_MODE_BIT +: SET_A_IN_TOUCH_MODE_W] <= set_v(SET_A_IN_TOUCH_MODE_W);
                 SET_B_IN_TOUCH_MODE_IDX: set_a[SET_B_IN_TOUCH_MODE_BIT +: SET_B_IN_TOUCH_MODE_W] <= set_v(SET_B_IN_TOUCH_MODE_W);
                 SET_X_IN_TOUCH_MODE_IDX: set_a[SET_X_IN_TOUCH_MODE_BIT +: SET_X_IN_TOUCH_MODE_W] <= set_v(SET_X_IN_TOUCH_MODE_W);
@@ -970,27 +966,12 @@ module core_top #(
     wire gba_ext = GBA_SLOT != 0 && GBA_CART != 0 && set_b[SET_GBA_SLOT_BIT +: SET_GBA_SLOT_W] == 2'd2;
     wire gc_ok;
     wire gba_on = GBA_SLOT != 0 && (gba_loaded_b && set_b[SET_GBA_SLOT_BIT +: SET_GBA_SLOT_W] == 2'd1 || gba_ext && gc_ok);
-    // Screen Mode (2026-12-15): one list for what Screen Rotation, Screen Gap and Picture in Picture were.
-    // The options are mutually exclusive, which is what the RTL wanted anyway: the gap and the rotation belong
-    // to the stacked layout, PiP to a single one, and Fill keeps the normal layouts (nds_video dbl_g)
-    wire [2:0] screen_mode = set_b[SET_SCREEN_MODE_BIT +: SET_SCREEN_MODE_W];
-    wire [1:0] screen_rotation = screen_mode == 3'd4 ? 2'd2 : screen_mode == 3'd5 ? 2'd1 : 2'd0;   // Rotate CW the old Right, CCW the old Left
-    wire screen_gap = screen_mode == 3'd1;
-    wire focus_on = screen_mode == 3'd6;                  // S21: Focused Screen, the large screen swapped by SELECT + L/R (nds_controls)
-    wire focus_bot;
-    wire [1:0] big21 = {focus_bot, focus_on};
-    wire foc_one = focus_on && !pip_show;                  // SELECT + L + R hid the other screen: the large one alone, on PiP's canvas
-    // Screen Mode beats Fill Single Screen (the maintainer 2026-12-15): a PiP option is PiP whatever Fill says, and Fill
-    // is then ignored for the frame (nds_video's fill only serves the normal single-screen layouts, slot 6)
-    wire pip_on = screen_mode == 3'd2 || screen_mode == 3'd3;   // Picture in Picture (3: a saved PiP: Top Screen, one option since 2026-12-21)
-    wire tp_setup, tp_card;                                        // Touch: Mark Points runs; its picture (help card, marks) is drawn (nds_controls)
-    wire [2:0] cur_col;                                    // the cursor's colour (nds_video)
     // SET_RAW (GL_CUT 16): the four buttons' touch settings, the D-pad cursor's and Mark Points' straight from set_a. They only mask
     // or steer a button that is held, and the firmware's settings word; they change from the Pocket's menu alone, which has the buttons
     localparam bit SET_RAW = (GL_CUT & 16) != 0;
     localparam [SET_BITS-1:0] SET_NOSYNC = !SET_RAW ? '0 : (SET_BITS'(15) << SET_A_IN_TOUCH_MODE_BIT) | (SET_BITS'(15) << SET_B_IN_TOUCH_MODE_BIT) |
         (SET_BITS'(15) << SET_X_IN_TOUCH_MODE_BIT) | (SET_BITS'(15) << SET_Y_IN_TOUCH_MODE_BIT) |
-        (SET_BITS'((1 << SET_DPAD_CURSOR_W) - 1) << SET_DPAD_CURSOR_BIT) | (SET_BITS'(1) << SET_SETUP_POINTS_BIT);
+        (SET_BITS'((1 << SET_DPAD_CURSOR_W) - 1) << SET_DPAD_CURSOR_BIT);
     genvar gset;
     generate for (gset = 0; gset < SET_BITS; gset = gset + 1) begin : g_set
         if (SET_NOSYNC[gset]) begin : g_raw
@@ -1021,11 +1002,11 @@ module core_top #(
     end
     nds_controls #(.FW(SHELL_CPU != 0)) controls (.clk(clk_bus), .reset(rst_bus), .apf_keys(cont1_key[15:0]), .apf_type(cont1_key[31:28]),
         .apf_joy(cont1_joy), .frame(frame_b),
-        .combo_sel({set_b[SET_SELECT_ABXY_BIT], set_b[SET_SELECT_LR_BIT +: 2] != 2'd0}), .setup_t(set_b[SET_SETUP_POINTS_BIT]), .setup(tp_setup), .card(tp_card), .cur_col(cur_col),
+        .combo_sel({set_b[SET_SELECT_ABXY_BIT], set_b[SET_SELECT_LR_BIT +: 2] != 2'd0}),
                .gest({set_b[SET_Y_IN_TOUCH_MODE_BIT +: 4], set_b[SET_X_IN_TOUCH_MODE_BIT +: 4],
                set_b[SET_B_IN_TOUCH_MODE_BIT +: 4], set_b[SET_A_IN_TOUCH_MODE_BIT +: 4]}),
-        .dpad(set_b[SET_DPAD_CURSOR_BIT +: SET_DPAD_CURSOR_W]), .rotation(screen_rotation), .layout_set(2'd0), .set_new(1'b0),
-        .layout(layout_sel), .pip_on(pip_on), .focus_on(focus_on), .focus_bot(focus_bot), .pip_show(pip_show), .pip_pos(pip_pos), .pip_alpha(pip_alpha), .touch(touch), .cursor(cursor), .pen(pen), .cur_x(cur_x), .cur_y(cur_y), .pen_x(pen_x), .pen_y(pen_y), .ds_keys(ds_keys),
+        .dpad(set_b[SET_DPAD_CURSOR_BIT +: SET_DPAD_CURSOR_W]), .rotation(2'd0),
+        .layout(layout_sel), .page(view_page), .touch(touch), .cursor(cursor), .pen(pen), .cur_x(cur_x), .cur_y(cur_y), .pen_x(pen_x), .pen_y(pen_y), .ds_keys(ds_keys),
         .pen_take(pen_b), .io_we1(ctl_we1), .io_take(ctl_take), .io_sel(ctl_sel), .io_wd(k_wdata), .io_pend(ctl_pend),
         .io_r0(ctl_r0), .io_pen(ctl_pen));
     // APF order -> DS order (A B Sel Start Right Left Up Down R L X Y)
@@ -1285,14 +1266,15 @@ module core_top #(
     wire [23:0] vw_addr, vr_addr;
     wire [31:0] vw_data, vr_rdata;
     wire [15:0] underruns;
-    wire [1:0] layout;
+    wire [1:0] layout = layout_sel;
     wire [23:0] s_rgb;
     wire s_de, s_hs, s_vs, s_skip;
     reg vid_t = 0;                          // nds_video's output phase
     always @(posedge clk_vid) vid_t <= !vid_t;
-    nds_video #(.VID2X(VID2X != 0), .S21(S21 != 0 && VID2X != 0), .STK_FLIP(STK_FLIP != 0)) video (.clk(clk_sys), .big21(big21), .reset(rst_sys), .vid_t(vid_t), .layout_in(tp_setup ? 2'd2 : pip_on || foc_one ? (focus_bot ? 2'd2 : 2'd1) : focus_on ? 2'd0 : layout_sel), .cur_col(cur_col), .rotation(tp_setup ? 2'd0 : screen_rotation), .fill(set_b[SET_ASPECT_RATIO_BIT] && !pip_on && !foc_one && !tp_setup), .gap(screen_gap), .dbl_in(pip_on || foc_one || tp_setup),   // (PiP with its small screen hidden: the same canvas, the large screen centered; the maintainer 2026-12-22)
-        // setup: the bottom screen alone, upright, and the help card at the edge away from the cursor
-        .card(tp_setup), .pip(tp_setup ? tp_card : pip_on && pip_show && !pip_alpha[2]), .pos(tp_setup || !pip_show ? 3'd3 : pip_pos), .alpha(pip_alpha[1:0]), .touch(cursor), .pen(pen),
+    wire gen5_s;                            // the game code, latched once before the DS starts
+    nds_sync #(.W(1)) x_gen5 (.clk(clk_sys), .d(gen5_74), .q(gen5_s));
+    assign s_skip = 1'b0;
+    nds_video video (.clk(clk_sys), .reset(rst_sys), .vid_t(vid_t), .gen5(gen5_s), .flip(layout_sel == 2'd2 || touch), .page(view_page), .touch(cursor), .pen(pen),
         // the drawn cursor is the pen's point: it follows a gesture and returns to the cursor after it
         // (docs/touch-gestures.md; pen_x/pen_y are cur_x/cur_y when no gesture runs)
         .cur_x(pen_x), .cur_y(pen_y),
@@ -1300,7 +1282,7 @@ module core_top #(
         .line_start(line_start), .vcount(vcount), .swap(disp_swap), .frame_pulse(frame_pulse),
         .w_req(vw_req), .w_addr(vw_addr), .w_data(vw_data), .w_ack(vw_ack), .w_hot(vw_hot),
         .r_req(vr_req), .r_addr(vr_addr), .r_ack(vr_ack), .r_rvalid(vr_rvalid), .r_rdata(vr_rdata),
-        .underruns(underruns), .layout(layout), .rgb(s_rgb), .de(s_de), .hs(s_hs), .vs(s_vs), .skip(s_skip));
+        .underruns(underruns), .rgb(s_rgb), .de(s_de), .hs(s_hs), .vs(s_vs));
     wire [31:0] vr_c_wdata;
     wire [3:0] vr_c_be;
     nds_sdram_xport #(.QW(4), .SHARED(1), .RREG((SD_RLAT & 2) == 0)) x_vrd (.clk_sys(clk_sys), .clk_mem(clk_mem), .s_half(1'b0), .s_hot(1'b0), .m_hot(), .reset(rst_sys),

@@ -1,3 +1,8 @@
+> **This is BreezyDS**, a fork of GuardianSoul's core for the DS Pokemon games (branch `one-screen-0.6.0`): one screen, with
+> the touch screen's battle buttons under the picture, for Diamond, Pearl, Platinum, HeartGold, SoulSilver, Black and White.
+> It has no other screen modes and no Touch: Mark Points, and is built without fog, outlines, shadows and toon shading.
+> The rest of this page is GuardianSoul's.
+
 # Nintendo DS core for Analogue Pocket
 
 <p align="center">
