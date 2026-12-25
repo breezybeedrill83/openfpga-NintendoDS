@@ -198,7 +198,7 @@ module tb_ds_pocket;
         $display("[%0t] APF %h slot %0d '%s': %0d", $time, c, id, nm, res);
         write_reg(32'hF800_1000, {16'h6F6B, 16'(res)});
     endtask
-    integer gck = 0;
+    integer gck = 0, gsvspace = 40; initial void'($value$plusargs("gsvspace=%d", gsvspace));
     // +gsvtest: the flash's SDRAM (words 0x30000-0x37FFF) at the frame before the write: the file, or erased
     integer gb_bad = 0;
     always @(posedge dut.clk_sys) if ($test$plusargs("gsvtest") && dut.frame_pulse && dut.cache_ready && gck == gbapoke - 1) begin
@@ -340,7 +340,10 @@ module tb_ds_pocket;
         if (id == 14) begin
             if (addr != 32'h2000_0000 || !gsv_open) $fatal(1, "slot 14 read to %h, open %0d", addr, gsv_open);
             write_reg(32'hF800_1000, 32'h6275_0000);
-            for (integer n = 0; n < length / 4 && offset + 4*n < gsvsize; n++) write_bus(addr + n*4, gsv[(offset + n*4) / 4]);
+            for (integer n = 0; n < length / 4 && offset + 4*n < gsvsize; n++) begin
+                write_bus(addr + n*4, gsv[(offset + n*4) / 4]);
+                repeat (gsvspace) @(negedge clk_74a);   // +gsvspace=N: the Pocket's pace (0: no gap, faster than the SDRAM drains)
+            end
             write_reg(32'hF800_1000, offset + length > gsvsize ? 32'h6F6B_0002 : 32'h6F6B_0000);
             return;
         end
