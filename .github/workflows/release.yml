@@ -1,0 +1,33 @@
+# Publishes a finished build's NDS.zip as a pre-release: edit .github/release.env (the run, its artifact, the tag, which must
+# exist) and push. The package is checked first; the notes are .github/release.md.
+name: Release
+on:
+  push:
+    branches: ['one-screen-0.6.0']
+    paths: ['.github/release.env']
+permissions:
+  contents: write
+  actions: read
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Publish
+        run: |
+          set -euo pipefail
+          . .github/release.env
+          gh run download "$RUN" -n "$ARTIFACT" -D art
+          grep -h '^RESULT' art/result.txt | tee r.txt; grep -q 'timing PASS' r.txt
+          cp art/package/NDS.zip "$FILE"
+          unzip -tq "$FILE"; unzip -Z1 "$FILE" > list.txt; cat list.txt
+          ! grep -iE 'bios[79]|firmware\.bin|\.nds$|\.gba$|\.sav$' list.txt
+          for f in Cores/breezybeedrill83.BreezyDS/{bitstream.rbf_r,core.json,data.json,video.json,interact.json} Assets/nds/breezybeedrill83.BreezyDS/{nds_boot.bin,nds_cheat.bin}; do grep -qx "$f" list.txt; done
+          unzip -p "$FILE" Cores/breezybeedrill83.BreezyDS/core.json | grep '"version": "0.2.0"'
+          sum=$(sha256sum "$FILE" | cut -c1-64)
+          { cat .github/release.md; echo; echo "SHA-256: \`$sum\`"; } > notes.md
+          gh release create "$TAG" "$FILE" --verify-tag --prerelease --title "$TITLE" --notes-file notes.md
+          echo "::notice title=release::$(cat r.txt) sha256 $sum size $(stat -c %s "$FILE") files $(wc -l < list.txt)"
