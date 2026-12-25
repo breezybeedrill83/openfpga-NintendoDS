@@ -82,6 +82,8 @@ jobs:
           grep -ahE '^Error' *.log | head -10 || true
           # (annotations: readable without the logs)
           [ -f netopt/summary.txt ] && echo "::notice title=netopt::$VARIANT $SEED :: $(tail -40 netopt/summary.txt | sed 's/^netopt //' | cut -c1-260 | tr '\n' '|' | cut -c1-3800)"
+          echo "::notice title=timing::$VARIANT $SEED :: $(grep -aE '^RESULT|slack|SLACK|FAIL' result.txt | cut -c1-260 | head -30 | tr '\n' '|' | cut -c1-3000)"
+          echo "::notice title=paths::$VARIANT $SEED :: $(grep -ahE '^; -[0-9]+\.[0-9]+ +;' *.log output_files/*.sta.rpt | tr -s ' ' | cut -c1-260 | sort -u | head -12 | tr '\n' '|' | cut -c1-3500)"
           echo "::notice title=errors::$VARIANT $SEED :: $(grep -ahE '^Error|need|FAILED' *.log | cut -c1-240 | head -8 | tr '\n' '|')"
           echo "::notice title=fit::$VARIANT $SEED :: $(grep -ahE 'Logic utilization|Total LABs|Total RAM Blocks|LABs' output_files/*.fit.summary output_files/*.fit.rpt *.log | tr -s ' ;' ' ' | sort -u | head -14 | tr '\n' '|' | cut -c1-1500)"
           echo "::notice title=result::$VARIANT $SEED :: $(grep -ahE 'RESULT' *.log *.txt | sort -u | tail -4 | tr '\n' '|') zip: $(ls package 2>/dev/null | tr '\n' ' ')"

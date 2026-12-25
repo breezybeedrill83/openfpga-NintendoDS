@@ -697,6 +697,8 @@ module tb_ds_pocket;
     reg de_d = 0;
     reg [8*256-1:0] shots;
     reg have_shots = 0;
+    // the one-screen layout's generation, from the ROM's game code (nds_apf_host gen5)
+    always @(dut.gen5_s) $display("[%0t] gen5 = %b", $time, dut.gen5_s);
     initial have_shots = $value$plusargs("shots=%s", shots);
     task automatic write_ppm(input integer lines);
         integer fd;
