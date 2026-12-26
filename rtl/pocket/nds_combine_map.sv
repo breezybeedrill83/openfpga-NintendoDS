@@ -8,6 +8,7 @@
 module nds_combine_map (
     input wire clk,
     input wire gen5,                        // Black, White, Black 2, White 2; else Diamond to SoulSilver
+    input wire bw2,                         // ... Black 2 or White 2
     input wire moves,
     input wire ball,                        // gen 4: FIGHT's middle part is cut 12 pixels further right
     input wire [6:0] k,
@@ -19,7 +20,13 @@ module nds_combine_map (
     output wire we
 );
     reg [7:0] off;
-    always @* case ({gen5, moves, seg})
+    always @* if (bw2) case ({moves, seg})
+        3'd0: off = 8'd77;
+        3'd1: off = k >= 7'd29 ? 8'd152 : k >= 7'd10 ? 8'd148 : 8'd145;
+        3'd2: off = 8'd154;
+        3'd4: off = k >= 7'd43 ? 8'd39 : 8'd34;
+        default: off = 8'bx;
+    endcase else case ({gen5, moves, seg})
         4'd0, 4'd6: off = k >= 7'd32 ? 8'd89 : k >= 7'd10 ? 8'd60 : 8'd34;
         4'd1: off = k >= 7'd25 ? 8'd154 : k >= 7'd11 ? 8'd152 : 8'd145;
         4'd2: off = k >= 7'd30 ? 8'd154 : k >= 7'd15 ? 8'd155 : 8'd152;
@@ -34,7 +41,12 @@ module nds_combine_map (
     endcase
     assign row = {1'b0, k} + off;
     reg on = 0, turn;
-    always @* case ({gen5, seg, word})
+    always @* if (bw2) case ({seg, word})
+        {2'd0, 7'd42}, {2'd0, 7'd86},
+        {2'd1, 7'd10}, {2'd1, 7'd29}, {2'd1, 7'd34}, {2'd1, 7'd40}, {2'd1, 7'd89}, {2'd1, 7'd93}, {2'd1, 7'd95}, {2'd1, 7'd124},
+        {2'd2, 7'd48}, {2'd2, 7'd53}, {2'd2, 7'd56}, {2'd2, 7'd72}, {2'd2, 7'd75}, {2'd2, 7'd80}: turn = 1;
+        default: turn = 0;
+    endcase else case ({gen5, seg, word})
         {1'b0, 2'd0, 7'd11}, {1'b0, 2'd0, 7'd14}, {1'b0, 2'd0, 7'd115}, {1'b0, 2'd0, 7'd118},
         {1'b0, 2'd1, 7'd0}, {1'b0, 2'd1, 7'd6}, {1'b0, 2'd1, 7'd13}, {1'b0, 2'd1, 7'd28}, {1'b0, 2'd1, 7'd33}, {1'b0, 2'd1, 7'd40}, {1'b0, 2'd1, 7'd88}, {1'b0, 2'd1, 7'd92}, {1'b0, 2'd1, 7'd95}, {1'b0, 2'd1, 7'd122}, {1'b0, 2'd1, 7'd123}, {1'b0, 2'd1, 7'd127},
         {1'b0, 2'd2, 7'd44}, {1'b0, 2'd2, 7'd50}, {1'b0, 2'd2, 7'd57}, {1'b0, 2'd2, 7'd72}, {1'b0, 2'd2, 7'd78}, {1'b0, 2'd2, 7'd84},
@@ -49,11 +61,11 @@ module nds_combine_map (
     always @(posedge clk)
         if (seg_start) begin
             on <= 0;
-            dst <= moves || seg == 2'd0 ? 7'd0 : seg == 2'd1 ? 7'd38 : gen5 ? 7'd64 : 7'd66;
+            dst <= moves || seg == 2'd0 ? 7'd0 : seg == 2'd1 ? (bw2 ? 7'd44 : 7'd38) : bw2 ? 7'd69 : gen5 ? 7'd64 : 7'd66;
         end else if (take) begin
             on <= now;
             if (we) dst <= dst + 1'b1;
-            else if (seg == 2'd1 && word == 7'd87) dst <= gen5 ? 7'd90 : 7'd93;     // POKeMON's place is after RUN's
+            else if (seg == 2'd1 && word == 7'd87) dst <= bw2 ? 7'd95 : gen5 ? 7'd90 : 7'd93;     // POKeMON's place is after RUN's
         end
 endmodule
 `default_nettype wire

@@ -36,6 +36,7 @@ module nds_video #(parameter [23:0] BUF_W = 24'h38_0000) (
     input wire clk, reset,
     input wire vid_t,                       // toggles on every clk_vid edge (the output phase)
     input wire gen5,                        // the game is Black, White, Black 2 or White 2 (its layout), else a gen 4 one
+    input wire bw2,                         // ... Black 2 or White 2 (with gen5)
     input wire [2:0] icon,                  // the game in the DS's GBA slot, a small cartridge in its colour at the picture's bottom left: 0 none (no
                                             // cartridge), 1 any other, 2 Ruby, 3 Sapphire, 4 Emerald, 5 FireRed, 6 LeafGreen
     input wire flip,                        // the other screen: the bottom one, or the top one when a page is up
@@ -124,7 +125,7 @@ module nds_video #(parameter [23:0] BUF_W = 24'h38_0000) (
     reg [17:0] live [0:1023];
     always @(posedge clk) if (px_valid && px_eng == live_eng) live[{px_line[1:0], px_x}] <= pix;
 
-    nds_combine combine (.clk(clk), .reset(reset), .gen5(gen5), .frame_end(line_start && vcount == 9'd193),
+    nds_combine combine (.clk(clk), .reset(reset), .gen5(gen5), .bw2(bw2), .frame_end(line_start && vcount == 9'd193),
         .px_valid(px_valid), .bot_px(bot_px), .px_line(px_line), .px_x(px_x), .px_rgb(px_rgb),
         .mode(cb_mode), .cmd(cb_cmd), .ask(cb_ask), .kind(cb_kind), .sel(cb_sel), .cur(cb_cur), .sel_no(cb_no), .ball(cb_ball));
 
@@ -197,7 +198,7 @@ module nds_video #(parameter [23:0] BUF_W = 24'h38_0000) (
     wire [6:0] cb_dst;
     wire cb_we;
     wire [7:0] last_k = cb_moves_o ? 8'd86 : 8'd38;    // the pad line
-    nds_combine_map cmap (.clk(clk), .gen5(gen5), .ball(cb_ball), .moves(cb_moves_o || cb_ask), .k(f_k[6:0]), .seg(cb_ask && !cb_moves_o ? cb_kind : seg), .word({fq, fw}), .seg_start(r_req && fq == 0), .take(r_rvalid),
+    nds_combine_map cmap (.clk(clk), .gen5(gen5), .bw2(bw2), .ball(cb_ball), .moves(cb_moves_o || cb_ask), .k(f_k[6:0]), .seg(cb_ask && !cb_moves_o ? cb_kind : seg), .word({fq, fw}), .seg_start(r_req && fq == 0), .take(r_rvalid),
         .row(cb_row), .dst(cb_dst), .we(cb_we));
     wire cb_begin = line_start && vcount == (cb_moves_o ? 9'd146 : 9'd194);
     wire cb_fetch = cb_moves_o || (cb_cmd && !cb_page_o);   // neither: black lines, nothing to fetch
@@ -269,10 +270,10 @@ module nds_video #(parameter [23:0] BUF_W = 24'h38_0000) (
     // or a prompt's; gen 5: the command the cursor is on. Its place in the strip (sim/pocket/combine/gen5.py TILE)
     reg [7:0] t_a, t_z;
     always @* case (cb_cur)
-        2'd0: begin t_a = 8'd0;   t_z = 8'd75;  end
-        2'd1: begin t_a = 8'd76;  t_z = 8'd127; end
-        2'd2: begin t_a = 8'd128; t_z = 8'd179; end
-        default: begin t_a = 8'd180; t_z = 8'd255; end
+        2'd0: begin t_a = 8'd0;   t_z = bw2 ? 8'd87 : 8'd75;  end
+        2'd1: begin t_a = bw2 ? 8'd88 : 8'd76;  t_z = bw2 ? 8'd137 : 8'd127; end
+        2'd2: begin t_a = bw2 ? 8'd138 : 8'd128; t_z = bw2 ? 8'd189 : 8'd179; end
+        default: begin t_a = bw2 ? 8'd190 : 8'd180; t_z = 8'd255; end
     endcase
     wire [8:0] t_d = buf_x - {1'b0, t_a}, t_e = {1'b0, t_z} - buf_x;
     wire hl = !cb_moves_o && cb_sel && (cb_ask
@@ -304,27 +305,25 @@ module nds_video #(parameter [23:0] BUF_W = 24'h38_0000) (
     reg ic1 = 0;
     reg [2:0] ic_c = 0;
     reg [23:0] ic_rgb;
-    always @* casez ({icon, ic_c})
-        {3'd1, 3'd1}: ic_rgb = 24'hB0B0C8;
-        {3'd1, 3'd2}: ic_rgb = 24'h80809A;
-        {3'd1, 3'd3}: ic_rgb = 24'h4C4C62;
-        {3'd2, 3'd1}: ic_rgb = 24'hF07088;
-        {3'd2, 3'd2}: ic_rgb = 24'hC01838;
-        {3'd2, 3'd3}: ic_rgb = 24'h700820;
-        {3'd3, 3'd1}: ic_rgb = 24'h78A8F8;
-        {3'd3, 3'd2}: ic_rgb = 24'h2050D0;
-        {3'd3, 3'd3}: ic_rgb = 24'h102878;
-        {3'd4, 3'd1}: ic_rgb = 24'h60E0A0;
-        {3'd4, 3'd2}: ic_rgb = 24'h109058;
-        {3'd4, 3'd3}: ic_rgb = 24'h085030;
-        {3'd5, 3'd1}: ic_rgb = 24'hFFA070;
-        {3'd5, 3'd2}: ic_rgb = 24'hE84818;
-        {3'd5, 3'd3}: ic_rgb = 24'h902808;
-        {3'd6, 3'd1}: ic_rgb = 24'hC8F078;
-        {3'd6, 3'd2}: ic_rgb = 24'h70C030;
-        {3'd6, 3'd3}: ic_rgb = 24'h407018;
-        {3'b???, 3'd4}: ic_rgb = 24'hF0F0E8;
-        {3'b???, 3'd5}: ic_rgb = 24'hC8C8D0;
+    always @* if (ic_c[2]) ic_rgb = ic_c[0] ? 24'hC8C8D0 : 24'hF0F0E8; else case ({icon, ic_c[1:0]})
+        5'd5: ic_rgb = 24'hB0B0C8;    // any
+        5'd6: ic_rgb = 24'h80809A;    // any
+        5'd7: ic_rgb = 24'h4C4C62;    // any
+        5'd9: ic_rgb = 24'hF07088;    // Ruby
+        5'd10: ic_rgb = 24'hC01838;    // Ruby
+        5'd11: ic_rgb = 24'h700820;    // Ruby
+        5'd13: ic_rgb = 24'h78A8F8;    // Sapphire
+        5'd14: ic_rgb = 24'h2050D0;    // Sapphire
+        5'd15: ic_rgb = 24'h102878;    // Sapphire
+        5'd17: ic_rgb = 24'h60E0A0;    // Emerald
+        5'd18: ic_rgb = 24'h109058;    // Emerald
+        5'd19: ic_rgb = 24'h085030;    // Emerald
+        5'd21: ic_rgb = 24'hFFA070;    // FireRed
+        5'd22: ic_rgb = 24'hE84818;    // FireRed
+        5'd23: ic_rgb = 24'h902808;    // FireRed
+        5'd25: ic_rgb = 24'hC8F078;    // LeafGreen
+        5'd26: ic_rgb = 24'h70C030;    // LeafGreen
+        5'd27: ic_rgb = 24'h407018;    // LeafGreen
         default: ic_rgb = 24'h000000;
     endcase
     always @(posedge clk) begin

@@ -12,7 +12,7 @@ static V rd(const char*p){FILE*f=fopen(p,"rb");int w,h,m;if(!f||fscanf(f,"P6 %d 
 int main(int c,char**v){
   auto*t=new Vnds_video;int g5=atoi(v[1]),flip=atoi(v[2]);std::string out=v[3];std::vector<unsigned>mem(1<<22);srand(1);
   std::vector<V>fr;for(int i=4;i<c;i++)fr.push_back(rd(v[i]));
-  t->reset=1;t->swap=1;t->flip=flip;t->gen5=g5;t->icon=getenv("ICON")?atoi(getenv("ICON")):0;t->clk=0;long cyc=0;
+  t->reset=1;t->swap=1;t->flip=flip;t->gen5=g5!=0;t->bw2=g5==2;t->icon=getenv("ICON")?atoi(getenv("ICON")):0;t->clk=0;long cyc=0;
   std::deque<unsigned>rq;int rwait=0,wwait=0;std::vector<unsigned>line;std::vector<std::vector<unsigned>>pic;int slot=-1,fidx=0;bool pde=false,pvs=false;
   int vc=255,hc=0;const V*cur=&fr[0];int fi=-1;
   auto flush=[&](){ if(fidx>0&&!pic.empty()){char p[300];snprintf(p,300,"%s/%04d.ppm",out.c_str(),fidx-1);FILE*f=fopen(p,"wb");int h=pic.size();fprintf(f,"P6\n256 %d\n255\n",h);int bad=0;for(auto&l:pic){if(l.size()!=256)bad++;for(int x=0;x<256;x++){unsigned q=x<(int)l.size()?l[x]:0xFF00FF;fputc(q>>16&255,f);fputc(q>>8&255,f);fputc(q&255,f);}}fclose(f);printf("frame %d lines %d badlen %d slot %d underruns %d\n",fidx-1,h,bad,slot,(int)t->underruns);}pic.clear();fidx++;};

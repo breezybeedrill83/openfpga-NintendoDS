@@ -378,14 +378,21 @@ static void gba_save(void)
     /* the slot has a game if the core can read one there: byte 0xB2 of every GBA game's header is 0x96. (Not by the name: a Pocket gave
      * none that was understood, 2026-12-25, and the slot stayed empty) */
     u32 no = 1;
-    for (u32 i = 0; i < 4 && no; i++) { buf[44] = 0; no = xcmd(GBA_B0); }
-    if (!no) c_gs = 32;
-    if (no || (buf[44] >> 16 & 0xFFu) != 0x96) goto none;
-    u32 gc = buf[43], g3 = gc >> 16 & 0xFFu;        /* the game's code, "AXVE": the Pokemon games by its first three letters */
-    gc &= 0xFFFFu;
-    c_gs = 1;
-    if (gc == ('A' | 'X' << 8)) c_gs = g3 == 'V' ? 2 : g3 == 'P' ? 3 : 1;
-    if (gc == ('B' | 'P' << 8)) c_gs = g3 == 'E' ? 4 : g3 == 'R' ? 5 : g3 == 'G' ? 6 : 1;
+    /* the colour: by the game's code ("AXVE", at 0xAC) or, where that is none of the five, by its title ("POKEMON FIRE", at 0xA0: the four
+     * letters at 0xA8). A Pocket showed FireRed and Emerald in other colours (0.2.3, 2026-12-26): an unknown game is read again */
+    for (u32 i = 0; i < 4 && c_gs < 2; i++) {
+        buf[42] = 0; buf[43] = 0; buf[44] = 0;
+        no = xcmd(GBA_B0);
+        if (no || (buf[44] >> 16 & 0xFFu) != 0x96) continue;
+        u32 gc = buf[43] & 0xFFFFFFu, t = buf[42] & 0xFFFFu;
+        c_gs = 1;
+        if (gc == ('A' | 'X' << 8 | 'V' << 16) || t == ('R' | 'U' << 8)) c_gs = 2;
+        if (gc == ('A' | 'X' << 8 | 'P' << 16) || t == ('S' | 'A' << 8)) c_gs = 3;
+        if (gc == ('B' | 'P' << 8 | 'E' << 16) || t == ('E' | 'M' << 8)) c_gs = 4;
+        if (gc == ('B' | 'P' << 8 | 'R' << 16) || t == ('F' | 'I' << 8)) c_gs = 5;
+        if (gc == ('B' | 'P' << 8 | 'G' << 16) || t == ('L' | 'E' << 8)) c_gs = 6;
+    }
+    if (!c_gs) { if (!no) c_gs = 32; goto none; }
     for (u32 i = 0; i < 66; i++) buf[i] = SD(NAME_W + i) = 0;
     if (!xcmd(X_GET) && nm_ok(buf)) {
         c_gs |= 8;

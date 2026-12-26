@@ -162,6 +162,7 @@ module nds_apf_host #(
     input wire [13:0] fc_slot,                  // FC_RAM: the slot of block bridge_addr[14:12] (not fc_data's)
     // results
     output reg sizes_valid = 0,
+    output reg bw2 = 0,                         // ... IRD or IRE: White 2, Black 2
     output reg gen5 = 0,                        // the ROM's game code starts with IR: Black, White, Black 2, White 2 (nds_video)
     output reg gba_loaded = 0,                  // GBA_ID: a .gba is loaded (valid with sizes_valid)
     output reg [31:0] rom_size = 0, bios9_size = 0, bios7_size = 0, fw_size = 0,
@@ -497,7 +498,9 @@ module nds_apf_host #(
             f_data <= {1'b0, DIAG_BASE_W + {7'b0, bridge_addr[18:2]}, bridge_wr_data};
         end
         // the header's word at 0xC, in the read of the ROM's first block: "IRBO", "IRAO", "IREO", "IRDO" (other regions: their last letter)
-        if (bridge_wr && in_fetch && tgt_offset == 32'd0 && bridge_addr[14:2] == 13'd3) gen5 <= bridge_wr_data[15:0] == 16'h5249;
+        if (bridge_wr && in_fetch && tgt_offset == 32'd0 && bridge_addr[14:2] == 13'd3) begin
+            gen5 <= bridge_wr_data[15:0] == 16'h5249; bw2 <= bridge_wr_data[15:0] == 16'h5249 && bridge_wr_data[23:17] == 7'h22;
+        end
         if (bridge_wr && in_fetch) begin
             f_wr <= !(L_STOP && (lost || f_wr && f_full));
             f_data <= {1'b0, CACHE_BASE_W + {fslot, 10'b0} + {14'b0, bridge_addr[11:2]}, bridge_wr_data};

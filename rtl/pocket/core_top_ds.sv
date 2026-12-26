@@ -611,6 +611,7 @@ module core_top #(
     wire [119:0] fc_data74;
     wire [13:0] fc_slot74;                  // (SHELL_CPU: from the cache's MLAB, read at the bridge's address)
     wire sizes_valid;
+    wire bw2_74, bw2_s;
     wire gen5_74;                           // Black, White, Black 2 or White 2 (the host, from the ROM's header)
     wire gba_loaded74;                      // GBA_SLOT: a .gba is loaded (the host's scan)
     localparam [15:0] GBA_DS = 16'd13, GBA_SV = 16'd14;   // the GBA slot's data slots: the .gba, its save
@@ -644,7 +645,7 @@ module core_top #(
         .tgt_ack(tgt_ack), .tgt_done(tgt_done), .tgt_err(tgt_err), .tgt_get(tgt_get), .tgt_open(tgt_open), .sv_g(sv_g), .gba_dirty(gba_dirty74[1]),
         .f_wr(f_wr), .f_data(f_wdata), .fc_recv(fc_recv), .fc_data(fc_data74), .fc_slot(fc_slot74), .fc_hold(fc_hold),
         .bridge_rd(bridge_rd), .tgt_live(tgt_live), .tgt_abort(tgt_abort), .sv_nm(sv_nm), .f_full(f_full),
-        .sizes_valid(sizes_valid), .gba_loaded(gba_loaded74), .gen5(gen5_74), .rom_size(rom_size), .bios9_size(size9), .bios7_size(size7), .fw_size(sizefw),
+        .sizes_valid(sizes_valid), .gba_loaded(gba_loaded74), .gen5(gen5_74), .bw2(bw2_74), .rom_size(rom_size), .bios9_size(size9), .bios7_size(size7), .fw_size(sizefw),
         .crc9(), .crc7(), .crcfw(), .load_jumps(), .load_words(),
         .a_state(), .a_crc(), .a_sig(), .a_words(), .a_ms(),
         .a_cmds(), .a_errors(), .a_jumps(), .f_cmds(), .f_errors(), .ms(ms));
@@ -1302,9 +1303,10 @@ module core_top #(
     reg vid_t = 0;                          // nds_video's output phase
     always @(posedge clk_vid) vid_t <= !vid_t;
     wire gen5_s;                            // the game code, latched once before the DS starts
-    nds_sync #(.W(1)) x_gen5 (.clk(clk_sys), .d(gen5_74), .q(gen5_s));
+    nds_sync #(.W(2)) x_gen5 (.clk(clk_sys), .d({bw2_74, gen5_74}), .q({bw2_s, gen5_s}));
     assign s_skip = 1'b0;
-    nds_video video (.clk(clk_sys), .reset(rst_sys), .vid_t(vid_t), .gen5(gen5_s), .icon(gba_ic), .flip(layout_sel == 2'd2 || touch), .page(view_page), .touch(cursor), .pen(pen),
+    nds_video video (.clk(clk_sys), .reset(rst_sys), .vid_t(vid_t), .gen5(gen5_s), .bw2(bw2_s), .icon(gba_ic & {3{!gen5_s}}),    // (Black, White and their sequels never read the GBA slot)
+         .flip(layout_sel == 2'd2 || touch), .page(view_page), .touch(cursor), .pen(pen),
         // the drawn cursor is the pen's point: it follows a gesture and returns to the cursor after it
         // (docs/touch-gestures.md; pen_x/pen_y are cur_x/cur_y when no gesture runs)
         .cur_x(pen_x), .cur_y(pen_y),

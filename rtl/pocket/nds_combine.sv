@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The combined layout (nds_video): which touch-screen panel a Pokemon battle has up, told from a few pixels of the
 // finished picture (nds_combine_map.sv: where each shown pixel is cut from). nds_combine4: Diamond, Pearl, Platinum,
-// HeartGold and SoulSilver; nds_combine5: Black and White. gen5 (the ROM's game code, nds_apf_host) picks one; the other
+// HeartGold and SoulSilver; nds_combine5: Black and White, and with bw2 Black 2 and White 2. gen5 (the ROM's game code, nds_apf_host) picks one; the other
 // is held in reset. The panels' colours and places were first measured by FullDex (https://github.com/mamesj/fulldex,
-// GPLv3, frontend/main.cpp gen4BattleInput, frontend/bw1.h BattleStripClassic); Black's shades in DSperate.
+// GPLv3, frontend/main.cpp gen4BattleInput, frontend/bw1.h BattleStripClassic); Black's shades in DSperate, White 2's in melonDS.
 // Reference models: sim/pocket/combine/gen4.py, gen5.py (sim/pocket/combine/run.sh compares every pixel).
 `default_nettype none
 module nds_combine4 (
@@ -103,6 +103,7 @@ endmodule
 
 module nds_combine5 (
     input wire clk, reset, en,
+    input wire bw2,                         // Black 2 or White 2: other panels, and the menus outside battles
     input wire frame_end,                   // both screens are drawn
     input wire px_valid, bot_px,
     input wire [7:0] px_line, px_x,
@@ -135,7 +136,22 @@ module nds_combine5 (
     wire [6:0] rg = {1'b0, r} - {1'b0, g}, gb = {1'b0, g} - {1'b0, b} + 7'd2;
     wire mline  = !rg[6] && rg >= 7'd12 && gb < 7'd5;
     reg s_red = 0, s_lt = 0, s_dk = 0, s_w = 0, s_md = 0, s_ml = 0, s_d0 = 0, s_d1 = 0, s_b0 = 0, s_b1 = 0, s_mb = 0, s_end = 0;
-    reg [3:0] c = 0;                        // magenta seen in each button's window this frame
+    // Black 2 and White 2: BAG's yellow {62, 50, 10}, RUN's blue {8, 40, 62} (the move list's way back too), POKeMON's green
+    // {28, 54, 12}, the move list's ground {14, 14, 14}; the dimmed Ball {14, 4, 4} while a turn runs; the cursor {58, 28, 36}
+    wire yel    = r >= 6'd56 && g[5:3] == 3'd6 && b < 6'd16;
+    wire blu    = r < 6'd16 && g[5:3] == 3'd5 && b >= 6'd56;
+    wire grn    = r[5:3] == 3'd3 && g[5:3] == 3'd6 && b[5:3] == 3'd1;
+    wire gnd    = r[5:1] == 5'd7 && g[5:1] == 5'd7 && b[5:1] == 5'd7;
+    wire dball  = r[5:1] == 5'd7 && g[5:1] == 5'd2 && b[5:1] == 5'd2;
+    wire pnk    = r[5:1] == 5'd29 && g[5:1] == 5'd14 && b[5:1] == 5'd18;
+    reg w_y = 0, w_b = 0, w_g = 0, w_bk = 0, w_gd = 0, w_id = 0;
+    // Outside battles (White 2): the X menu puts a white bar with a dark arrow {20, 20, 20} at the top screen's foot; its pages,
+    // and the PC's, have a bar at the touch screen's foot, dark grey {18, 18, 18} at its upper edge and black at its lower
+    // one, seen best at the right edge; and both screens are black between them
+    wire arrow  = r[5:1] == 5'd10 && g[5:1] == 5'd10 && b[5:1] == 5'd10;
+    wire edge_  = r[5:1] == 5'd9 && g[5:1] == 5'd9 && b[5:1] == 5'd9;
+    reg f_w0 = 0, f_w1 = 0, f_w2 = 0, f_a = 0, f_e = 0, f_l = 0, f_k0 = 0, f_k1 = 0, f_k2 = 0;
+    reg [3:0] c = 0;                        // the cursor's colour seen in each button's window this frame
     always @(posedge clk) if (px_valid) begin
         if (bot_px)
             case ({px_line, px_x})
@@ -147,42 +163,81 @@ module nds_combine5 (
                 {8'd4, 8'd128}:   s_d1 <= dim;
                 {8'd100, 8'd128}: s_b0 <= black;
                 {8'd150, 8'd128}: s_b1 <= black;
+                {8'd60, 8'd128}:  w_id <= dball;
+                {8'd160, 8'd60}:  w_y <= yel;
+                {8'd173, 8'd128}: w_b <= blu;
+                {8'd160, 8'd185}: begin w_g <= grn; w_bk <= blu; end
+                {8'd126, 8'd128}: w_gd <= gnd;
+                {8'd172, 8'd255}: f_e <= edge_;
+                {8'd188, 8'd255}: f_l <= black;
                 default: ;
             endcase
-        else if ({px_line, px_x} == {8'd188, 8'd128}) begin s_mb <= mline; s_end <= black || white; end
+        else case ({px_line, px_x})
+            {8'd188, 8'd128}: begin s_mb <= mline; s_end <= black || white; f_k0 <= black; end
+            {8'd176, 8'd20}:  begin f_w0 <= white; f_k1 <= black; end
+            {8'd188, 8'd20}:  f_w1 <= white;
+            {8'd182, 8'd128}: f_a <= arrow;
+            {8'd184, 8'd200}: begin f_w2 <= white; f_k2 <= black; end
+            default: ;
+        endcase
     end
     always @(posedge clk)
         if (reset || frame_end) c <= 0;
-        else if (px_valid && bot_px && mag) begin
+        else if (px_valid && bot_px && bw2) begin
+            if (pnk && px_line == 8'd29  && px_x[7:3] == 5'd0)  c[0] <= 1'b1;
+            if (pnk && px_line == 8'd149 && px_x[7:3] == 5'd0)  c[1] <= 1'b1;
+            if (pnk && px_line == 8'd157 && px_x[7:3] == 5'd11) c[2] <= 1'b1;
+            if (pnk && px_line == 8'd149 && px_x[7:3] == 5'd22) c[3] <= 1'b1;
+        end else if (px_valid && bot_px && mag) begin
             if (px_line == 8'd25 && px_x[7:3] == 5'd1)  c[0] <= 1'b1;       // FIGHT: x 8-15
             if (px_line == 8'd145 && px_x[7:3] == 5'd1) c[1] <= 1'b1;       // BAG
             if (px_line == 8'd153 && px_x[7:3] == 5'd12) c[2] <= 1'b1;      // RUN: x 96-103
             if (px_line == 8'd145 && px_x[7:3] == 5'd23) c[3] <= 1'b1;      // POKeMON: x 184-191
         end
     reg [6:0] hold = 0;                     // frames after the commands or moves in which a page may open
-    wire is_cmd = s_red && s_lt && s_dk;
-    wire is_mov = s_w && s_md && s_ml;
+    wire is_cmd = bw2 ? w_y && w_b && w_g : s_red && s_lt && s_dk;
+    wire is_mov = bw2 ? w_bk && w_gd && !w_y : s_w && s_md && s_ml;
+    wire idle = bw2 && w_id && s_d0 && s_d1;            // a turn runs
     // a page is one when it has looked so for 16 frames: a battle's fade does for a few. The message box's line black or
     // white: the battle is over, and nothing after it is a page
     reg [3:0] pc = 0;
-    wire pg = hold != 0 && !s_end && s_mb && !is_cmd && !is_mov && !(s_d0 && s_d1) && !(s_b0 && s_b1);
+    wire blk = s_b0 && s_b1 && f_l && f_k0 && f_k1 && f_k2;     // both screens are black
+    wire pg = hold != 0 && (bw2 || (!s_end && s_mb)) && !is_cmd && !is_mov && !(s_d0 && s_d1) && !(s_b0 && s_b1);
     wire is_page = pg && pc == 4'd15;
+    // a button that is pressed flashes, and its panel dims, for 6 to 8 frames: the panel stays until it is known again
+    wire keep = bw2 && (mode == 2'd1 || mode == 2'd2) && s_d0 && s_d1 && !w_id && !is_cmd && !is_mov && pc != 4'd15;
+    // the menus outside battles, from the X menu's bar or a page's until the field is back. After every black change it must
+    // show again that a page is up, in 16 frames; but for the first one after the X menu (the Pokedex opens with a Ball)
+    wire bar = f_w0 && f_w1 && f_w2 && f_a, foot = f_e && f_l;
+    reg look = 0, sub = 0, ok = 0, was = 0, fst = 0;    // up; behind a black change; a page's bar was seen since it; black last; the first
+    reg [3:0] lt = 0;
     assign cmd = mode == 2'd1;
     always @(posedge clk)
-        if (reset || !en) begin mode <= 0; hold <= 0; pc <= 0; sel <= 0; cur <= 0; end
+        if (reset || !en) begin mode <= 0; hold <= 0; pc <= 0; sel <= 0; cur <= 0; look <= 0; sub <= 0; ok <= 0; was <= 0; fst <= 0; lt <= 0; end
         else if (frame_end) begin
-            mode <= is_cmd ? 2'd1 : is_mov ? 2'd2 : is_page ? 2'd3 : 2'd0;
-            sel <= is_cmd && c != 0;
-            cur <= c[3] ? 2'd3 : c[2] ? 2'd2 : c[1] ? 2'd1 : 2'd0;
-            pc <= !pg ? 4'd0 : pc != 4'd15 ? pc + 1'b1 : pc;
-            if (is_cmd || is_mov || is_page) hold <= 7'd120;
-            else if (s_end) hold <= 0;
+            was <= blk;
+            if (is_cmd || is_mov || idle) begin look <= 0; sub <= 0; end
+            else if (bar) begin look <= 1'b1; sub <= 0; end
+            else if (blk) begin
+                if (!was) begin fst <= look && !sub; sub <= 1'b1; ok <= 0; lt <= 0; end
+            end else if (!sub) begin if (s_b0 && s_b1) look <= 0; end       // the X menu closes: the touch screen alone goes black
+            else if (foot) begin look <= 1'b1; ok <= 1'b1; end
+            else if (!ok && !fst) begin
+                lt <= lt + 1'b1;
+                if (lt == 4'd15) begin look <= 0; sub <= 0; end
+            end
+            mode <= is_cmd ? 2'd1 : is_mov ? 2'd2 : keep ? mode : is_page || look ? 2'd3 : 2'd0;
+            if (!keep) sel <= is_cmd && c != 0;
+            if (!keep) cur <= c[3] ? 2'd3 : c[2] ? 2'd2 : c[1] ? 2'd1 : 2'd0;
+            pc <= !pg && !keep ? 4'd0 : pc != 4'd15 ? pc + 1'b1 : pc;
+            if (is_cmd || is_mov || is_page || idle) hold <= 7'd120;
+            else if (bw2 ? blk : s_end) hold <= 0;
             else if (hold != 0) hold <= hold - 1'b1;
         end
 endmodule
 
 module nds_combine (
-    input wire clk, reset, gen5,
+    input wire clk, reset, gen5, bw2,
     input wire frame_end,
     input wire px_valid, bot_px,
     input wire [7:0] px_line, px_x,
@@ -198,7 +253,7 @@ module nds_combine (
     wire s4, s5, a4, n4, b4;
     nds_combine4 g4 (.clk, .reset(reset || gen5), .en(1'b1), .frame_end, .px_valid, .bot_px, .px_line, .px_x, .px_rgb,
         .mode(m4), .cmd(), .ask(a4), .kind(kind), .sel(s4), .sel_no(n4), .ball(b4));
-    nds_combine5 g5 (.clk, .reset(reset || !gen5), .en(1'b1), .frame_end, .px_valid, .bot_px, .px_line, .px_x, .px_rgb,
+    nds_combine5 g5 (.clk, .reset(reset || !gen5), .en(1'b1), .bw2, .frame_end, .px_valid, .bot_px, .px_line, .px_x, .px_rgb,
         .mode(m5), .cmd(), .ask(), .kind(), .sel(s5), .cur(c5), .sel_no(), .ball());
     // (the one in reset gives zeros, but for its samples)
     assign mode = m4 | m5, cmd = mode == 2'd1, sel = s4 | s5, cur = c5, ask = a4, sel_no = n4, ball = b4;
