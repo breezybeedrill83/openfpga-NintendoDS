@@ -27,8 +27,8 @@ jobs:
           unzip -tq "$FILE"; unzip -Z1 "$FILE" > list.txt; cat list.txt
           ! grep -iE 'bios[79]|firmware\.bin|\.nds$|\.gba$|\.sav$' list.txt
           for f in Cores/breezybeedrill83.BreezyDS/{bitstream.rbf_r,core.json,data.json,video.json,interact.json} Assets/nds/breezybeedrill83.BreezyDS/{nds_boot.bin,nds_cheat.bin}; do grep -qx "$f" list.txt; done
-          unzip -p "$FILE" Cores/breezybeedrill83.BreezyDS/core.json | grep '"version": "0.2.0"'
+          unzip -p "$FILE" Cores/breezybeedrill83.BreezyDS/core.json | grep '"version": "0.2.1"'
           sum=$(sha256sum "$FILE" | cut -c1-64)
           { cat .github/release.md; echo; echo "SHA-256: \`$sum\`"; } > notes.md
-          gh release create "$TAG" "$FILE" --target "$COMMIT" --prerelease --title "$TITLE" --notes-file notes.md
+          gh release create "$TAG" "$FILE" --target "$COMMIT" --prerelease --draft --title "$TITLE" --notes-file notes.md
           echo "::notice title=release::$(cat r.txt) sha256 $sum size $(stat -c %s "$FILE") files $(wc -l < list.txt)"

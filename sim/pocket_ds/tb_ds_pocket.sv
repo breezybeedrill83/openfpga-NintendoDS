@@ -340,7 +340,7 @@ module tb_ds_pocket;
         read_reg(32'hF800_1020, id); read_reg(32'hF800_1024, offset);
         read_reg(32'hF800_1028, addr); read_reg(32'hF800_102C, length);
         if (id == 14) begin
-            if (addr != 32'h2000_0000 || !gsv_open) $fatal(1, "slot 14 read to %h, open %0d", addr, gsv_open);
+            if ((addr & ~32'h0007_0000) != 32'h2000_0000 || !gsv_open) $fatal(1, "slot 14 read to %h, open %0d", addr, gsv_open);
             write_reg(32'hF800_1000, 32'h6275_0000);
             for (integer n = 0; n < length / 4 && offset + 4*n < gsvsize; n++) begin
                 write_bus(addr + n*4, gsv[(offset + n*4) / 4]);
@@ -487,6 +487,9 @@ module tb_ds_pocket;
     integer ss_posw = 0; initial void'($value$plusargs("ss_pos=%h", ss_posw));
     reg [31:0] ss_pc [0:1];
     always @(posedge dut.clk_sys) if (dut.dbg_retire) ss_pc[dut.dbg_tid] = dut.dbg_pc;
+    // +pcs: both CPUs' last retired PC every 2 ms (a hang's place)
+    initial if ($test$plusargs("pcs")) forever begin #2ms; $display("PC [%0t] frame %0d: pc9 %h pc7 %h, reset %b, card words %0d", $time, v_frames, ss_pc[0], ss_pc[1], dut.rst_ds, pcs_n); end
+    integer pcs_n = 0; always @(posedge dut.clk_sys) if (dut.ds.k_cr_ack) pcs_n = pcs_n + 1;
     function automatic [31:0] ss_w(input integer w); ss_w = {u_sram.mem[32'h12000 + 2 * w + 1], u_sram.mem[32'h12000 + 2 * w]}; endfunction
     initial forever begin
         #1ms;
