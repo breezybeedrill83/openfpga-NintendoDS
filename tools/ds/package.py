@@ -39,7 +39,7 @@ ROOT = Path(__file__).resolve().parents[2]
 AUTHOR, SHORT = 'breezybeedrill83', 'BreezyDS'
 CORE = f'{AUTHOR}.{SHORT}'   # the core's folder: installs beside GuardianSoul's core
 PLATFORM = 'nds'  # the maintainer 2026-11-06: as the other cores (gba, n64); the release's platform
-VERSION = '0.2.1'
+VERSION = '0.2.2'
 
 NOTICE = """The Nintendo DS core for Analogue Pocket is distributed under the GNU General
 Public License, version 3 or (at your option) any later version. It contains
