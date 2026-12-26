@@ -100,7 +100,7 @@ module nds_controls #(
     input wire page,                        // the one screen shows a touch-screen page by itself (nds_video), any clock
     input wire rl_req,                      // Reset Core: the firmware is asked for the GBA files again (read 5 bit 18, clk_bus)
     output reg rl_done_t = 0,               // turns when they are in (write 1 bit 14)
-    output reg [1:0] gba_st = 0,            // write 1 [11:10]: 1 a .gba is loaded, 2 with its save
+    output reg [4:0] gba_st = 0,            // write 1 [15] and [13:10] (sw/scpu/cache.c c_gs): [2:0] the .gba's colour, 0: none that can be read
     output wire [1:0] layout,               // 3 one screen (combined), 2 the bottom screen (SELECT + L or R, each way)
     output wire touch,                      // touch mode, in effect (not in top only)
     output wire cursor,                     // draw the cursor
@@ -339,7 +339,7 @@ module nds_controls #(
         // and whether it holds a press, applied on every clock as above
         if (io_we1) begin
             s_press <= {io_wd[1:0], io_wd[5:4]}; s_hold <= {io_wd[3:2], io_wd[7:6]};
-            gba_st <= io_wd[11:10]; if (io_wd[14]) rl_done_t <= !rl_done_t;
+            gba_st <= {io_wd[15], io_wd[13:10]}; if (io_wd[14]) rl_done_t <= !rl_done_t;
             g_act <= io_wd[8]; shown_q <= io_wd[9]; g_yx <= io_wd[31:16];
         end
         sdir <= reset || !ana ? 4'd0 : sdir & s_hold | ~sdir & s_press;

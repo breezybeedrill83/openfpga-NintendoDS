@@ -36,6 +36,8 @@ module nds_video #(parameter [23:0] BUF_W = 24'h38_0000) (
     input wire clk, reset,
     input wire vid_t,                       // toggles on every clk_vid edge (the output phase)
     input wire gen5,                        // the game is Black, White, Black 2 or White 2 (its layout), else a gen 4 one
+    input wire [2:0] icon,                  // the game in the DS's GBA slot, a small cartridge in its colour at the picture's bottom left: 0 none (no
+                                            // cartridge), 1 any other, 2 Ruby, 3 Sapphire, 4 Emerald, 5 FireRed, 6 LeafGreen
     input wire flip,                        // the other screen: the bottom one, or the top one when a page is up
     output wire page,                       // a page is up (nds_controls: what SELECT + L or R then turns)
     input wire touch, pen,
@@ -276,7 +278,58 @@ module nds_video #(parameter [23:0] BUF_W = 24'h38_0000) (
     wire hl = !cb_moves_o && cb_sel && (cb_ask
         ? (k >= 8'd19) == cb_no && (buf_x < 9'd2 || buf_x > 9'd253 || k < 8'd2 || k == 8'd18 || k == 8'd19 || k == 8'd20 || k == 8'd37)
         : !t_d[8] && !t_e[8] && (t_d < 9'd2 || t_e < 9'd2 || k < 8'd2 || k > 8'd35));
+    // the cartridge: x 2-27, rows 212-227 of the picture's 230 in every view (k 20-35, with the moves up 68-83: the same low four bits).
+    // A digit a pixel: 0 black, 1 the case's light edge, 2 the case, 3 its dark edge, 4 the label's frame, 5 the label
+    reg [77:0] ic_r;
+    always @* case (k[3:0])
+        4'd4: ic_r = 78'o00011111111111111111111000;
+        4'd5: ic_r = 78'o01122222222222222222222330;
+        4'd6: ic_r = 78'o12222222222222222222222223;
+        4'd7: ic_r = 78'o12223333333333333333332223;
+        4'd8: ic_r = 78'o12223222222222222222232223;
+        4'd9: ic_r = 78'o12223333333333333333332223;
+        4'd10: ic_r = 78'o12222222222222222222222223;
+        4'd11: ic_r = 78'o12244444444444444444444223;
+        4'd12: ic_r = 78'o12245555555555555555554223;
+        4'd13: ic_r = 78'o12245222255555555555554223;
+        4'd14: ic_r = 78'o12245222255555555555554223;
+        4'd15: ic_r = 78'o03345555555555555555554330;
+        4'd0: ic_r = 78'o01245555555555555555554230;
+        4'd1: ic_r = 78'o01244444444444444444444230;
+        4'd2: ic_r = 78'o01222222222222222222222230;
+        4'd3: ic_r = 78'o03333333333333333333333330;
+    endcase
+    wire [6:0] ic_k = k[6:0] - (cb_moves_o ? 7'd68 : 7'd20);
+    wire [8:0] ic_x = 9'd27 - buf_x;
+    reg ic1 = 0;
+    reg [2:0] ic_c = 0;
+    reg [23:0] ic_rgb;
+    always @* casez ({icon, ic_c})
+        {3'd1, 3'd1}: ic_rgb = 24'hB0B0C8;
+        {3'd1, 3'd2}: ic_rgb = 24'h80809A;
+        {3'd1, 3'd3}: ic_rgb = 24'h4C4C62;
+        {3'd2, 3'd1}: ic_rgb = 24'hF07088;
+        {3'd2, 3'd2}: ic_rgb = 24'hC01838;
+        {3'd2, 3'd3}: ic_rgb = 24'h700820;
+        {3'd3, 3'd1}: ic_rgb = 24'h78A8F8;
+        {3'd3, 3'd2}: ic_rgb = 24'h2050D0;
+        {3'd3, 3'd3}: ic_rgb = 24'h102878;
+        {3'd4, 3'd1}: ic_rgb = 24'h60E0A0;
+        {3'd4, 3'd2}: ic_rgb = 24'h109058;
+        {3'd4, 3'd3}: ic_rgb = 24'h085030;
+        {3'd5, 3'd1}: ic_rgb = 24'hFFA070;
+        {3'd5, 3'd2}: ic_rgb = 24'hE84818;
+        {3'd5, 3'd3}: ic_rgb = 24'h902808;
+        {3'd6, 3'd1}: ic_rgb = 24'hC8F078;
+        {3'd6, 3'd2}: ic_rgb = 24'h70C030;
+        {3'd6, 3'd3}: ic_rgb = 24'h407018;
+        {3'b???, 3'd4}: ic_rgb = 24'hF0F0E8;
+        {3'b???, 3'd5}: ic_rgb = 24'hC8C8D0;
+        default: ic_rgb = 24'h000000;
+    endcase
     always @(posedge clk) begin
+        ic1 <= icon != 3'd0 && ic_k[6:4] == 3'd0 && ic_x[8:5] == 4'd0 && ic_x[4:0] < 5'd26;
+        ic_c <= ic_r[7'(ic_x[4:0]) * 7'd3 +: 3];
         hl1 <= hl;
         ring_q <= ring[{k[0], buf_x[7:1]}];
         live_q <= live[{m[1:0], live_x[7:0]}];
@@ -285,7 +338,8 @@ module nds_video #(parameter [23:0] BUF_W = 24'h38_0000) (
         if (ph) begin
             de <= de1; hs <= hs1; vs <= vs1;
             if (de1) begin
-                if (lead1) rgb <= 24'h0;
+                if (buf1 && ic1) rgb <= ic_rgb;
+                else if (lead1) rgb <= 24'h0;
                 else if (buf1 && hl1) rgb <= 24'hFFFFFF;
                 else if (buf1) begin
                     reg [15:0] c;

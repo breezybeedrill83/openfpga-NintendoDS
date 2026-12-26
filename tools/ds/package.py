@@ -39,7 +39,7 @@ ROOT = Path(__file__).resolve().parents[2]
 AUTHOR, SHORT = 'breezybeedrill83', 'BreezyDS'
 CORE = f'{AUTHOR}.{SHORT}'   # the core's folder: installs beside GuardianSoul's core
 PLATFORM = 'nds'  # the maintainer 2026-11-06: as the other cores (gba, n64); the release's platform
-VERSION = '0.2.2'
+VERSION = '0.2.3'
 
 NOTICE = """The Nintendo DS core for Analogue Pocket is distributed under the GNU General
 Public License, version 3 or (at your option) any later version. It contains
@@ -135,9 +135,10 @@ def main():
          'size_exact': 16384, 'address': '0x10100000'},
         {'name': 'Firmware', 'id': 4, 'required': True, 'parameters': '0x08', 'filename': 'firmware.bin',
          'size_maximum': '0x80000', 'address': '0x10200000'},
-        # (no file: it keeps the data-table positions of the slots after it. GuardianSoul's core has Touch: Mark Points' file here)
-        {'name': 'Unused', 'id': 9, 'required': False, 'parameters': '0x08', 'filename': 'unused.bin',
-         'size_maximum': 16, 'address': '0x40000000'},
+        # (16 bytes of nothing, shipped with the core and ignored by it: the slot keeps the data-table positions of those after it.
+        # GuardianSoul's core has Touch: Mark Points' file here. Until 0.2.2 no such file was there)
+        {'name': 'Spare', 'id': 9, 'required': False, 'parameters': '0x0A', 'filename': 'nds_spare.bin',
+         'size_maximum': 16, 'address': '0x41000000'},
         # after slot 9: core_top_ds's LOG_POS = 4 is its data-table position
         {'name': 'ROM Tables', 'id': 5, 'required': False, 'parameters': '0x08', 'extensions': ['ndt'],
          'size_maximum': '0x90000', 'address': '0x30000000'},
@@ -178,6 +179,7 @@ def main():
     assets = sd / 'Assets' / PLATFORM / CORE
     assets.mkdir(parents=True, exist_ok=True)
     (assets / 'nds_boot.bin').write_bytes(boot.ljust(8192, b'\0') + scpu.ljust(24576, b'\0') + ssp)
+    (assets / 'nds_spare.bin').write_bytes(bytes(16))
     if cheats:
         shutil.copyfile(ROOT / 'sw/cheats/nds_cheat.bin', assets / 'nds_cheat.bin')
         (sd / 'Assets/cheats/common/nds').mkdir(parents=True)

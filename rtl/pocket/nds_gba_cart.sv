@@ -46,6 +46,7 @@ module nds_gba_cart #(
     input  logic        chk,            // the header is read again every slow tick, between accesses: is the cartridge still there?
     input  logic        slow,           // the long waits' tick (core_top_ds: frame_pulse, the DS's frames)
     output logic        ok,             // a GBA cartridge with a valid header
+    output logic [2:0]  col = 3'd1,     // the game, by its code (nds_video's symbol): 1 any, 2 Ruby, 3 Sapphire, 4 Emerald, 5 FireRed, 6 LeafGreen
     output logic        gb,             // a GB/GBC cartridge: left alone
     input  logic        r_req,          // ROM: 16 bytes at {r_addr, 4'h0}, held until r_ack
     input  logic [24:4] r_addr,
@@ -83,6 +84,7 @@ module nds_gba_cart #(
     logic [4:0]  t;             // the phase's clocks
     logic [2:0]  f;             // C_PWR: slow ticks left
     logic [2:0]  n;             // halfwords left in the burst (the header: 1)
+    logic [1:0]  pre;           // the code's first two letters
     logic        vf;            // chk's header read
     logic        gone;          // it failed: ok is off; what the DS had asked for is still answered, until the next slow tick
     logic        due;           // a slow tick since the last chk
@@ -129,9 +131,9 @@ module nds_gba_cart #(
 `else
                        if (a_i == 8'hCE) begin gb <= 1'b1; st <= C_DEAD; ad_oe <= 1'b0; end
 `endif
-                       else begin                            // the header's halfword 0x59 (byte 0xB2)
-                           st <= C_CS; ad_o <= 16'h0059; a_o <= 8'h00; a_oe <= 1'b1; t <= 5'(T_SU);
-                           n <= 3'd0; sig <= 1'b0;
+                       else begin                            // the header's halfwords 0x56-0x59: the game's code, the maker's, byte 0xB2
+                           st <= C_CS; ad_o <= 16'h0056; a_o <= 8'h00; a_oe <= 1'b1; t <= 5'(T_SU);
+                           n <= 3'd3; sig <= 1'b0;
                        end
                    end
             C_IDLE: if (x_req) begin                        // the save: /CS2 with A[15:0] on AD
@@ -140,9 +142,9 @@ module nds_gba_cart #(
                        st <= C_CS; ad_o <= {r_addr[16:4], 3'd0}; ad_oe <= 1'b1; a_o <= r_addr[24:17]; a_oe <= 1'b1; t <= 5'(T_SU);   // halfword byte >> 1
                        n <= 3'd7; hw <= 1'b0;
                     end else if (gone && due) begin st <= C_PWR; f <= 3'(F_RETRY); gone <= 1'b0; end
-                    else if (chk && ok && due) begin                // the header's halfword 0x59 again
-                       st <= C_CS; ad_o <= 16'h0059; ad_oe <= 1'b1; a_o <= 8'h00; a_oe <= 1'b1; t <= 5'(T_SU);
-                       n <= 3'd0; sig <= 1'b0; vf <= 1'b1; due <= 1'b0;
+                    else if (chk && ok && due) begin                // the header's halfwords again
+                       st <= C_CS; ad_o <= 16'h0056; ad_oe <= 1'b1; a_o <= 8'h00; a_oe <= 1'b1; t <= 5'(T_SU);
+                       n <= 3'd3; sig <= 1'b0; vf <= 1'b1; due <= 1'b0;
                     end
             // a ROM burst: /CS falls on the address, AD turns around, then /RD pulses
             C_CS:  if (tz) begin n_cs <= 1'b0; st <= C_AD; t <= 5'(T_LH - 1); end
@@ -156,7 +158,10 @@ module nds_gba_cart #(
                            if (!hw) lo <= ad_i;               // in the clock r_rvalid shows it)
                            hw <= !hw;
                            r_rvalid <= hw;
-                       end else begin                         // the header's halfword
+                       end else begin                         // the header's halfwords; the last is 0x59
+                           if (n == 3'd3) pre <= {ad_i == 16'h5042, ad_i == 16'h5841};      // "BP", "AX"
+                           if (n == 3'd2) col <= pre[0] && ad_i[7:0] == "V" ? 3'd2 : pre[0] && ad_i[7:0] == "P" ? 3'd3 :
+                                                 pre[1] && ad_i[7:0] == "E" ? 3'd4 : pre[1] && ad_i[7:0] == "R" ? 3'd5 : pre[1] && ad_i[7:0] == "G" ? 3'd6 : 3'd1;
 `ifdef GC_SIG_MUT
                            sig <= ad_i[7:0] != 8'h00;                                       // (mutant: any byte)
 `else

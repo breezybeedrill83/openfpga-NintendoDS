@@ -245,6 +245,20 @@ static __attribute__((noinline)) u32 ask(u32 len)
 #define NAME_W  0x38000u
 #define X_NAME1 0x3C000u
 #define X_OPEN1 0x3E000u
+/* a file name as the Pocket wrote it: 1 if it is one (a path). Its words can come with their first byte at the top (not documented; the
+ * words of a file come with it at the bottom): then they are turned here, and turned back in a name that is given (nm_rev) */
+static u32 nm_rev;
+static __attribute__((noinline, minsize)) void nm_turn(volatile u32 *p)
+{
+#pragma clang loop unroll(disable)
+    for (u32 i = 0; i < 64; i++) { u32 v = p[i]; p[i] = v << 24 | (v & 0xFF00u) << 8 | (v >> 8 & 0xFF00u) | v >> 24; }
+}
+static __attribute__((noinline, minsize)) u32 nm_ok(volatile u32 *p)
+{
+    nm_rev = p[0] >> 24 == '/' && (p[0] & 0xFFu) != '/';
+    if (nm_rev) nm_turn(p);
+    return (p[0] & 0xFFu) == '/';
+}
 /* slot 1's file name (its path, 256 bytes at most) to q, by way of the run's first slot; all 0 if there is none. Returns whether it came */
 static __attribute__((noinline, minsize)) u32 name1(volatile u32 *q)
 {
@@ -253,7 +267,7 @@ static __attribute__((noinline, minsize)) u32 name1(volatile u32 *q)
 #pragma clang loop unroll(disable)
     for (u32 i = 0; i < 66; i++) p[i] = q[i] = 0;
     lb = X_NAME1;
-    if (ask(4096) || *(volatile unsigned char *)p != '/') return 0;
+    if (ask(4096) || !nm_ok(p)) return 0;
 #pragma clang loop unroll(disable)
     for (u32 i = 0; i < 64; i++) q[i] = p[i];
     return 1;
@@ -262,6 +276,7 @@ static __attribute__((noinline, minsize)) void reopen(void)
 {
     u32 b = lb, n = run_n;
     if (name1(&SD(NAME_W))) {
+        if (nm_rev) nm_turn(&SD(NAME_W));
         lb = X_OPEN1;
         ask(4096);
     }
@@ -346,7 +361,8 @@ static u32 fetch_one(u32 b)
 #define X_OPEN 0x34000u
 #define X_READ 0x38000u
 static u32 xs;                  /* the slot the answers come into: 0 at the start, a spare one later (it holds nothing) */
-static u32 c_gs;                /* write 1's bits 11:10 (nds_controls gba_st): 1 a .gba is loaded, 2 with its save */
+static u32 c_gs;                /* write 1's bits 15 and 13:10 (nds_controls gba_st): the .gba: 2:0 its colour (nds_video: 1 any game, 2 Ruby, 3 Sapphire, 4 Emerald,
+                                 * 5 FireRed, 6 LeafGreen), 0 if none can be read; 8 its name came; 32 its save is in, or with colour 0 something was read */
 static u32 xcmd(u32 b)
 {
     lb = b; run_n = 1; run_slot[0] = xs;
@@ -359,14 +375,26 @@ static void gba_save(void)
     volatile unsigned char *p = (volatile unsigned char *)buf, *q = SD8(NAME_W);
     u32 n = 0, bad = 1;
     c_gs = 0;
+    /* the slot has a game if the core can read one there: byte 0xB2 of every GBA game's header is 0x96. (Not by the name: a Pocket gave
+     * none that was understood, 2026-12-25, and the slot stayed empty) */
+    u32 no = 1;
+    for (u32 i = 0; i < 4 && no; i++) { buf[44] = 0; no = xcmd(GBA_B0); }
+    if (!no) c_gs = 32;
+    if (no || (buf[44] >> 16 & 0xFFu) != 0x96) goto none;
+    u32 gc = buf[43], g3 = gc >> 16 & 0xFFu;        /* the game's code, "AXVE": the Pokemon games by its first three letters */
+    gc &= 0xFFFFu;
+    c_gs = 1;
+    if (gc == ('A' | 'X' << 8)) c_gs = g3 == 'V' ? 2 : g3 == 'P' ? 3 : 1;
+    if (gc == ('B' | 'P' << 8)) c_gs = g3 == 'E' ? 4 : g3 == 'R' ? 5 : g3 == 'G' ? 6 : 1;
     for (u32 i = 0; i < 66; i++) buf[i] = SD(NAME_W + i) = 0;
-    if (!xcmd(X_GET) && p[0] == '/') {
-        c_gs = 1;
+    if (!xcmd(X_GET) && nm_ok(buf)) {
+        c_gs |= 8;
         while (n < 255 && p[n]) n++;
         if (n > 12 && p[7] == '/' && p[n - 4] == '.') {
             for (u32 i = 0; i < 7; i++) q[i] = "/Saves/"[i];
             for (u32 i = 8; i < n - 3; i++) q[i - 1] = p[i];
             q[n - 4] = 's'; q[n - 3] = 'a'; q[n - 2] = 'v';
+            if (nm_rev) nm_turn(&SD(NAME_W));
             bad = xcmd(X_OPEN);                     /* (given from NAME_W, nds_apf_host sv_nm: the DS game's save is never touched) */
         }
         for (u32 b = 0; b < 32 && !bad; b++) {
@@ -374,8 +402,9 @@ static void gba_save(void)
             for (u32 i = 0; i < 1024; i += 4) { f[i] = buf[i]; f[i + 1] = buf[i + 1]; f[i + 2] = buf[i + 2]; f[i + 3] = buf[i + 3]; }
             f += 1024;
         }
-        if (!bad) c_gs = 3;
+        if (!bad) c_gs |= 32;
     }
+none:
     if (bad) for (u32 i = 0; i < 0x8000; i++) SD(GSV_W + i) = NONE;
 }
 

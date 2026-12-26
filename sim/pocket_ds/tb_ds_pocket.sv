@@ -161,6 +161,7 @@ module tb_ds_pocket;
     integer gsvsize = 0, gsv_open = 0, gsv_wr = 0, gbapoke = -1;
     string romname = ""; initial void'($value$plusargs("romname=%s", romname));
     string gbaname = "/Assets/gba/common/Hacks/A b.v2.gba", gsvname = "/Saves/gba/common/Hacks/A b.v2.sav";
+    bit nmturn = 0; initial nmturn = $test$plusargs("nmturn");     // +nmturn: a file name's words come, and are read, with the first byte at the top
     task automatic serve_file(input [15:0] c);      // 0x0190 / 0x0192
         reg [31:0] id, ptr, w;
         string nm;
@@ -175,7 +176,7 @@ module tb_ds_pocket;
             for (integer n = 0; n < 64; n++) begin
                 w = 0;
                 for (integer b = 0; b < 4; b++) if (4*n + b < nm.len()) w[8*b +: 8] = nm[4*n + b];
-                write_bus(ptr + 4*n, w);
+                write_bus(ptr + 4*n, nmturn ? swap(w) : w);
             end
             res = nm.len() != 0 ? 0 : 1;
         end else begin
@@ -184,7 +185,7 @@ module tb_ds_pocket;
             for (integer n = 0; n <= 66; n++) begin
                 @(negedge clk_74a);
                 if (n >= 1 && n <= 64) for (integer b = 0; b < 4; b++) if (w != 0) begin
-                    if (bridge_rd_data[8*b +: 8] == 0) w = 0; else nm = $sformatf("%s%c", nm, bridge_rd_data[8*b +: 8]);
+                    if (bridge_rd_data[8*(nmturn ? 3-b : b) +: 8] == 0) w = 0; else nm = $sformatf("%s%c", nm, bridge_rd_data[8*(nmturn ? 3-b : b) +: 8]);
                 end
                 if (n >= 65 && bridge_rd_data != 0) $fatal(1, "open file: flags or size %h", bridge_rd_data);
                 bridge_addr = ptr + 4*n; bridge_rd = 1;
@@ -630,8 +631,8 @@ module tb_ds_pocket;
             // Slot 2 Status, read as the menu does
             if (v_frames != st_fr) begin
                 reg [31:0] v;
-                st_fr = v_frames; read_reg(32'h5000_0060, v);
-                if (v != st_v) begin st_v = v; $display("[%0t] Slot 2 Status reads %0d", $time, v); end
+                st_fr = v_frames; read_reg(32'h5000_0060, v);     // {GBA ROM File, in the table, save, name, colour, on}
+                if (v != st_v) begin st_v = v; $display("[%0t] GBA slot reads %b", $time, v[7:0]); end
             end
             if (gbalate >= 0 && v_frames >= gbalate) begin
                 gbalate = -1; gbasize = gbalsz;
