@@ -350,6 +350,7 @@ module tb_ds_pocket;
             write_reg(32'hF800_1000, offset + length > gsvsize ? 32'h6F6B_0002 : 32'h6F6B_0000);
             return;
         end
+        if (id == 13 && gbasize == 0) begin write_reg(32'hF800_1000, 32'h6275_0000); repeat (lat) @(negedge clk_74a); write_reg(32'hF800_1000, 32'h6F6B_0002); return; end   // (no .gba: an error)
         if (id != 1 && !(id == 13 && gbasize != 0)) $fatal(1, "target read of slot %0d", id);
         if (length == 0 || offset + length > (id == 13 ? gbasize : romsize)) $fatal(1, "target read outside the file: offset %h length %0d", offset, length);
         if ((addr & ~32'h0007_0000) != 32'h2000_0000) $fatal(1, "target read to bridge %h", addr);    // ([18:16]: LINK_FIX 1's number of the try)
