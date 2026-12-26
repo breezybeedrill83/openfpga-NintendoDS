@@ -282,9 +282,9 @@ module core_top #(
     // behaviour with the feature off; docs/budget-3d.md options table)
     parameter integer G3D_AA = 1,                   // anti-aliasing as the DS (the maintainer 2026-12-18: full AA), with G3D_LOWER on the lean final pass (gpu3d_raster LBA)
     parameter integer G3D_TOON = 0,                 // restore order item 6 (budget-3d), room: nds_g3d_store WQ_M10K
-    parameter integer G3D_FOG = 0,                  // restore order (the maintainer 2026-12-01): toon > fog; gpu3d_fpass fog-lean (docs/results/fog-restore-20261201)
+    parameter integer G3D_FOG = 1,                  // restore order (the maintainer 2026-12-01): toon > fog; gpu3d_fpass fog-lean (docs/results/fog-restore-20261201)
     parameter integer G3D_ATEST = 1,                // restore order item 1 (budget-3d): ~0 ALMs (Yosys −11 LUT)
-    parameter integer G3D_EDGE = 0,                 // edge marking on the lean final pass (gpu3d_raster EDL)
+    parameter integer G3D_EDGE = 1,                 // edge marking on the lean final pass (gpu3d_raster EDL)
     parameter integer G3D_SHADOW = 0,               // shadow polygons (with G3D_LOWER: the two-bit stencil, shadows on the lower layer)
     parameter integer G3D_REAR = 1,                 // the rear-plane bitmap (DISP3DCNT bit 14; docs/core-vs-ds.md J16)
     parameter integer G3D_LOWER = 1,                // the lower 3D layer (AA, shadows and translucent edges blend with it): gpu3d_raster LBA, 5 M10K
@@ -588,7 +588,7 @@ module core_top #(
         .dataslot_allcomplete(dataslot_allcomplete),
         .rtc_epoch_seconds(), .rtc_date_bcd(rtc_date74), .rtc_time_bcd(rtc_time74), .rtc_valid(rtc_valid74),
         .savestate_supported(1'b1), .savestate_addr(32'h6040_0000), .savestate_size({9'd0, ss_pages, 11'd0}), .savestate_maxloadsize(32'h0040_0000),
-        .osnotify_inmenu(inmenu74), .osnotify_cart(cart_note74), .host_other(host_other),
+        .osnotify_inmenu(), .osnotify_cart(cart_note74), .host_other(host_other),
         .savestate_start(ss_start), .savestate_start_ack(sst_ack), .savestate_start_busy(sst_busy), .savestate_start_ok(sst_ok), .savestate_start_err(sst_err),
         .savestate_load(ss_load), .savestate_load_ack(sst_ack), .savestate_load_busy(sst_busy), .savestate_load_ok(sst_ok), .savestate_load_err(sst_err),
         .target_dataslot_read(tgt_read), .target_dataslot_write(tgt_write),
@@ -968,7 +968,7 @@ module core_top #(
     // GBA_CART: Cartridge (2), the slot filled once nds_gba_cart found a GBA cartridge (ms after the setting)
     wire gba_ext = GBA_SLOT != 0 && GBA_CART != 0 && set_b[SET_GBA_SLOT_BIT +: SET_GBA_SLOT_W] == 2'd2;
     wire gc_ok;
-    wire gba_on = GBA_SLOT != 0 && (gba_st[2:0] != 3'd0 && set_b[SET_GBA_SLOT_BIT +: SET_GBA_SLOT_W] == 2'd1 || gba_ext && gc_ok);
+    wire gba_on = GBA_SLOT != 0 && (gba_st && set_b[SET_GBA_SLOT_BIT +: SET_GBA_SLOT_W] == 2'd1 || gba_ext && gc_ok);
     // SET_RAW (GL_CUT 16): the four buttons' touch settings, the D-pad cursor's and Mark Points' straight from set_a. They only mask
     // or steer a button that is held, and the firmware's settings word; they change from the Pocket's menu alone, which has the buttons
     localparam bit SET_RAW = (GL_CUT & 16) != 0;
@@ -990,7 +990,7 @@ module core_top #(
     // Core Setting "Reset Core": the DS starts again (as PWR_RESTART), with the .gba and the GBA save as they are now. First the
     // game's saves reach the SD card (sv_act, sv_busy), then SERV's firmware reads the GBA files again while the DS still runs
     // (rl_req; sw/scpu/cache.c reload), then the DS is reset
-    wire [4:0] gba_st;                      // (clk_bus) nds_controls: the .gba (sw/scpu/cache.c c_gs)
+    wire gba_st;                            // (clk_bus) nds_controls: a .gba that can be read (sw/scpu/cache.c c_gs)
     wire rl_done_t, rl_req_b;
     reg rl_want = 1'b0, rl_req = 1'b0;
     wire rb_s, rl_done_s;
@@ -1006,15 +1006,6 @@ module core_top #(
             if (rl_want && !sv_act && !sv_busy_s && !ss_busy_sys && !rs_pend && !rs_on) rl_req <= 1'b1;
         end
     end
-    // the cartridge symbol in the picture (nds_video): the DS finds something in its GBA slot. And a readout for a test menu, bridge
-    // 0x500000xx: {Insert Slot 2 is GBA ROM File, a .gba in the Pocket's table at the start, gba_st, gba_on}
-    wire [2:0] gc_col, gba_ic;              // 0 none, 1 any game, 2 Ruby, 3 Sapphire, 4 Emerald, 5 FireRed, 6 LeafGreen
-    nds_sync #(.W(3)) x_gbic (.clk(clk_sys), .d(gba_ext ? gc_col & {3{gc_ok}} : gba_st[2:0] & {3{gba_on}}), .q(gba_ic));
-    wire [7:0] gba_r74;
-    nds_sync #(.W(8)) x_gbon (.clk(clk_74a), .d({set_b[SET_GBA_SLOT_BIT +: 2] == 2'd1, gba_loaded_b, gba_st, gba_on}), .q(gba_r74));
-    // the Pocket's menu is open: a cartridge is looked for again and again, so one that was pulled out is noticed
-    wire inmenu74, inmenu_s;
-    nds_sync #(.W(1)) x_menu (.clk(clk_sys), .d(inmenu74), .q(inmenu_s));
     // PWR_RESTART's steps (above, at the resets)
     always @(posedge clk_sys) begin
         if (PWR_RESTART != 0 && (pwr_off_sys || rl_done)) rs_pend <= 1'b1;
@@ -1273,7 +1264,7 @@ module core_top #(
     assign cr_rdata = GBA_CART != 0 && (gc_rvalid || gc_xack) ? gc_rdata : xc_rdata;
     assign gbx_ack = gc_xack;
     generate if (GBA_SLOT != 0 && GBA_CART != 0) begin : g_gcart
-        nds_gba_cart gcart (.clk(clk_sys), .rst(rst_sys), .en(gba_ext), .chk(inmenu_s), .slow(frame_pulse), .ok(gc_ok), .col(gc_col), .gb(),
+        nds_gba_cart gcart (.clk(clk_sys), .rst(rst_sys), .en(gba_ext), .slow(frame_pulse), .ok(gc_ok), .gb(),
             .r_req(cr_req && gc_r), .r_addr(cr_addr[24:4]), .r_ack(gc_rack), .r_rvalid(gc_rvalid),
             .x_req(gbx_req), .x_we(gbx_we), .x_addr(gbx_addr), .x_wd(gbx_wd), .x_ack(gc_xack), .rdata(gc_rdata),
             .ad_o(gc_ad_o), .ad_oe(gc_ad_oe), .ad_i({cart_tran_bank2, cart_tran_bank3}), .a_o(gc_a_o), .a_oe(gc_a_oe), .a_i(cart_tran_bank1),
@@ -1305,8 +1296,7 @@ module core_top #(
     wire gen5_s;                            // the game code, latched once before the DS starts
     nds_sync #(.W(2)) x_gen5 (.clk(clk_sys), .d({bw2_74, gen5_74}), .q({bw2_s, gen5_s}));
     assign s_skip = 1'b0;
-    nds_video video (.clk(clk_sys), .reset(rst_sys), .vid_t(vid_t), .gen5(gen5_s), .bw2(bw2_s), .icon(gba_ic & {3{!gen5_s}}),    // (Black, White and their sequels never read the GBA slot)
-         .flip(layout_sel == 2'd2 || touch), .page(view_page), .touch(cursor), .pen(pen),
+    nds_video video (.clk(clk_sys), .reset(rst_sys), .vid_t(vid_t), .gen5(gen5_s), .bw2(bw2_s),  .flip(layout_sel == 2'd2 || touch), .page(view_page), .touch(cursor), .pen(pen),
         // the drawn cursor is the pen's point: it follows a gesture and returns to the cursor after it
         // (docs/touch-gestures.md; pen_x/pen_y are cur_x/cur_y when no gesture runs)
         .cur_x(pen_x), .cur_y(pen_y),
@@ -1526,7 +1516,6 @@ module core_top #(
     always @* begin
         bridge_rd_data = 0;
         if (bridge_addr[31:24] == 8'hF8) bridge_rd_data = cmd_bridge_rd_data;
-        else if (GBA_SLOT != 0 && bridge_addr[31:24] == 8'h50) bridge_rd_data = {gba_r74, 24'd0};     // (byte 0 is the low one)
         else if (log_window) bridge_rd_data = log_rd;
         else if (save_sel) bridge_rd_data = gd_on ? gd_w : save_rd;
     end

@@ -361,8 +361,7 @@ static u32 fetch_one(u32 b)
 #define X_OPEN 0x34000u
 #define X_READ 0x38000u
 static u32 xs;                  /* the slot the answers come into: 0 at the start, a spare one later (it holds nothing) */
-static u32 c_gs;                /* write 1's bits 15 and 13:10 (nds_controls gba_st): the .gba: 2:0 its colour (nds_video: 1 any game, 2 Ruby, 3 Sapphire, 4 Emerald,
-                                 * 5 FireRed, 6 LeafGreen), 0 if none can be read; 8 its name came; 32 its save is in, or with colour 0 something was read */
+static u32 c_gs;                /* write 1's bit 10 (nds_controls gba_st): a .gba that can be read */
 static u32 xcmd(u32 b)
 {
     lb = b; run_n = 1; run_slot[0] = xs;
@@ -377,25 +376,13 @@ static void gba_save(void)
     c_gs = 0;
     /* the slot has a game if the core can read one there: byte 0xB2 of every GBA game's header is 0x96. (Not by the name: a Pocket gave
      * none that was understood, 2026-12-25, and the slot stayed empty) */
-    u32 no = 1;
-    /* the colour: by the game's code ("AXVE", at 0xAC) or, where that is none of the five, by its title ("POKEMON FIRE", at 0xA0: the four
-     * letters at 0xA8). A Pocket showed FireRed and Emerald in other colours (0.2.3, 2026-12-26): an unknown game is read again */
-    for (u32 i = 0; i < 4 && c_gs < 2; i++) {
-        buf[42] = 0; buf[43] = 0; buf[44] = 0;
-        no = xcmd(GBA_B0);
-        if (no || (buf[44] >> 16 & 0xFFu) != 0x96) continue;
-        u32 gc = buf[43] & 0xFFFFFFu, t = buf[42] & 0xFFFFu;
-        c_gs = 1;
-        if (gc == ('A' | 'X' << 8 | 'V' << 16) || t == ('R' | 'U' << 8)) c_gs = 2;
-        if (gc == ('A' | 'X' << 8 | 'P' << 16) || t == ('S' | 'A' << 8)) c_gs = 3;
-        if (gc == ('B' | 'P' << 8 | 'E' << 16) || t == ('E' | 'M' << 8)) c_gs = 4;
-        if (gc == ('B' | 'P' << 8 | 'R' << 16) || t == ('F' | 'I' << 8)) c_gs = 5;
-        if (gc == ('B' | 'P' << 8 | 'G' << 16) || t == ('L' | 'E' << 8)) c_gs = 6;
+    for (u32 i = 0; i < 4 && !c_gs; i++) {
+        buf[44] = 0;
+        c_gs = !xcmd(GBA_B0) && (buf[44] >> 16 & 0xFFu) == 0x96;
     }
-    if (!c_gs) { if (!no) c_gs = 32; goto none; }
+    if (!c_gs) goto none;
     for (u32 i = 0; i < 66; i++) buf[i] = SD(NAME_W + i) = 0;
     if (!xcmd(X_GET) && nm_ok(buf)) {
-        c_gs |= 8;
         while (n < 255 && p[n]) n++;
         if (n > 12 && p[7] == '/' && p[n - 4] == '.') {
             for (u32 i = 0; i < 7; i++) q[i] = "/Saves/"[i];
@@ -409,7 +396,6 @@ static void gba_save(void)
             for (u32 i = 0; i < 1024; i += 4) { f[i] = buf[i]; f[i + 1] = buf[i + 1]; f[i + 2] = buf[i + 2]; f[i + 3] = buf[i + 3]; }
             f += 1024;
         }
-        if (!bad) c_gs |= 32;
     }
 none:
     if (bad) for (u32 i = 0; i < 0x8000; i++) SD(GSV_W + i) = NONE;
