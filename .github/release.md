@@ -10,7 +10,7 @@ BreezyDS is a fork of [GuardianSoul's Nintendo DS core 0.6.0](https://github.com
 - Core Settings > Reset Core: pick a GBA ROM or insert a cartridge, then use this. Save in the game first: it restarts the DS.
 - **Known:** in Platinum, after a battle in tall grass, a white box can cover the character until you leave the grass. The cause is not known yet.
 - From 0.6.0: the GBA slot, save states, sleep and cheats.
-- Left out to make room: fog, outlines, shadows, toon shading, the other screen modes and Touch: Mark Points.
+- Left out: shadows, toon shading, the other screen modes and Touch: Mark Points.
 
 **Install:** unzip onto the root of the SD card and merge the folders. It replaces an earlier BreezyDS. You need your own `bios7.bin`, `bios9.bin` and `firmware.bin` in `Assets/nds/common`; none are included.
 
